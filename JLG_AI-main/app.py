@@ -1,7 +1,8 @@
-"""JLG AI — asistente completo con Gemini/DeepSeek/Grok, archivos, gráficos, web, memoria y voz."""
+"""JLG AI — asistente completo con Gemini/DeepSeek/Grok, Modo Local Offline (Ollama), Agente de Código, archivos, gráficos, web, memoria y voz."""
 import asyncio
 import base64
 import csv
+import difflib
 import html
 import io
 import json
@@ -73,6 +74,8 @@ MODELO_PRO = os.getenv("GEMINI_MODEL_PRO", "gemini-3.8-flash")        # modo Ava
 MODELO_IMAGEN = os.getenv("GEMINI_IMAGE_MODEL", "imagen-3.0-generate-002")
 MODELO_DEEPSEEK = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 MODELO_GROK = os.getenv("GROK_MODEL", "grok-3-mini")
+OLLAMA_URL_DEFAULT = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL_DEFAULT = os.getenv("OLLAMA_MODEL", "llama3.2")
 
 BUSQUEDA_GOOGLE = os.getenv("ENABLE_GOOGLE_SEARCH", "0") == "1"
 BUSQUEDA_WEB = os.getenv("ENABLE_WEB_SEARCH", "1") == "1"
@@ -186,7 +189,13 @@ def logout():
 @login_requerido
 def index():
     u = usuario_actual()
-    return render_template("index.html", usuario=u, apps_locales=APPS_LOCALES and u.es_admin)
+    return render_template(
+        "index.html",
+        usuario=u,
+        apps_locales=APPS_LOCALES and u.es_admin,
+        tiene_gh_token=bool(os.getenv("GITHUB_TOKEN")),
+        ollama_url_default=OLLAMA_URL_DEFAULT,
+    )
 
 
 @app.get("/api/imagenes/<path:nombre>")
@@ -200,6 +209,23 @@ def ver_imagen_generada(nombre):
 @login_requerido
 def descargar_archivo_generado(nombre):
     return send_from_directory(FILES_DIR, nombre, as_attachment=True)
+
+
+# ---------------------------------------------------------------- MODO LOCAL OFFLINE (OLLAMA)
+@app.get("/api/local/modelos")
+@login_requerido
+def listar_modelos_locales():
+    base = (request.args.get("url") or OLLAMA_URL_DEFAULT).strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        base = "http://" + base
+    try:
+        req = Request(f"{base}/api/tags", headers={"User-Agent": "JLG-AI-Offline"})
+        with urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            modelos = [m.get("name") for m in (data.get("models") or []) if m.get("name")]
+            return jsonify({"online": True, "modelos": modelos, "url": base})
+    except Exception as e:
+        return jsonify({"online": False, "modelos": [], "url": base, "error": str(e)[:120]})
 
 
 # ---------------------------------------------------------------- conversaciones y búsqueda en historial
@@ -352,6 +378,530 @@ def sin_tildes(texto):
     return "".join(c for c in unicodedata.normalize("NFD", texto) if unicodedata.category(c) != "Mn")
 
 
+# ---------------------------------------------------------------- AGENTE DE CÓDIGO (LOCAL + GITHUB)
+CARPETAS_IGNORADAS = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "env",
+    ".next", "dist", "build", ".idea", ".vscode", "generated_images", "generated_files",
+}
+_PATCHES_AGENTE = {}
+MAX_PATCHES_MEMORIA = 120
+
+
+def _registrar_patch(uid, modo, ruta, viejo, nuevo, aplicado, contexto):
+    if len(_PATCHES_AGENTE) >= MAX_PATCHES_MEMORIA:
+        mas_viejo = next(iter(_PATCHES_AGENTE))
+        _PATCHES_AGENTE.pop(mas_viejo, None)
+    pid = secrets.token_hex(5)
+    _PATCHES_AGENTE[pid] = {
+        "usuario_id": uid,
+        "modo": modo,
+        "ruta": ruta,
+        "viejo": viejo,
+        "nuevo": nuevo,
+        "aplicado": aplicado,
+        "contexto": contexto,
+    }
+    return pid
+
+
+def _generar_diff(ruta, viejo, nuevo):
+    lineas_v = (viejo or "").splitlines(keepends=True)
+    lineas_n = (nuevo or "").splitlines(keepends=True)
+    diff = "".join(difflib.unified_diff(
+        lineas_v, lineas_n,
+        fromfile=f"a/{ruta}", tofile=f"b/{ruta}", n=3
+    ))
+    if not diff.strip():
+        diff = f"--- a/{ruta}\n+++ b/{ruta}\n@@ -0,0 +1,1 @@\n+{nuevo[:500]}\n"
+    if len(diff) > 6000:
+        diff = diff[:6000] + "\n... [diff truncado por longitud] ...\n"
+    return diff
+
+
+def _resolver_ruta_local(root, rel_path):
+    limpio = (rel_path or "").strip().lstrip("/\\")
+    destino = os.path.abspath(os.path.join(root, limpio))
+    if os.path.commonpath([root, destino]) != root:
+        raise ValueError("Acceso denegado: ruta fuera de la carpeta del proyecto.")
+    return destino
+
+
+def _gh_api(method, endpoint, token, payload=None):
+    url = f"https://api.github.com{endpoint}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = Request(
+        url,
+        data=data,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "JLG-AI-CodeAgent",
+            "Content-Type": "application/json",
+        },
+        method=method,
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else {}
+    except HTTPError as e:
+        detalle = e.read().decode("utf-8", errors="ignore")[:220]
+        raise RuntimeError(f"GitHub HTTP {e.code}: {detalle}")
+
+
+def _gh_leer_archivo_raw(repo, branch, ruta, token):
+    ruta_enc = "/".join(quote(seg) for seg in ruta.strip("/").split("/"))
+    data = _gh_api("GET", f"/repos/{repo}/contents/{ruta_enc}?ref={quote(branch)}", token)
+    if isinstance(data, list):
+        raise ValueError("La ruta indicada es una carpeta, no un archivo.")
+    contenido_b64 = (data.get("content") or "").replace("\n", "")
+    texto = base64.b64decode(contenido_b64).decode("utf-8", errors="replace")
+    return texto, data.get("sha")
+
+
+def _gh_escribir_archivo_raw(repo, branch, ruta, contenido, mensaje_commit, token, sha=None):
+    ruta_enc = "/".join(quote(seg) for seg in ruta.strip("/").split("/"))
+    if sha is None:
+        try:
+            _, sha = _gh_leer_archivo_raw(repo, branch, ruta, token)
+        except Exception:
+            sha = None
+    payload = {
+        "message": mensaje_commit or f"JLG AI: actualiza {ruta}",
+        "content": base64.b64encode(contenido.encode("utf-8")).decode("ascii"),
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+    return _gh_api("PUT", f"/repos/{repo}/contents/{ruta_enc}", token, payload)
+
+
+@app.get("/api/agente/repos")
+@login_requerido
+def listar_repos_github():
+    token = (request.headers.get("X-Github-Token") or os.getenv("GITHUB_TOKEN") or "").strip()
+    if not token:
+        return jsonify({"repos": []})
+    try:
+        datos = _gh_api("GET", "/user/repos?sort=updated&per_page=35", token)
+        repos = [
+            {"full_name": r["full_name"], "default_branch": r.get("default_branch", "main")}
+            for r in (datos or []) if isinstance(r, dict) and r.get("full_name")
+        ]
+        return jsonify({"repos": repos})
+    except Exception as e:
+        return jsonify({"repos": [], "error": str(e)[:120]})
+
+
+@app.post("/api/agente/patch")
+@login_requerido
+def gestionar_patch_agente():
+    u = usuario_actual()
+    data = request.json or {}
+    pid = (data.get("patch_id") or "").strip()
+    accion = (data.get("action") or "").strip()
+    patch = _PATCHES_AGENTE.get(pid)
+    if not patch or patch["usuario_id"] != u.id:
+        return jsonify({"error": "El parche expiró o no existe."}), 404
+
+    modo = patch["modo"]
+    ruta = patch["ruta"]
+    ctx = patch["contexto"]
+
+    try:
+        if accion == "apply":
+            if patch["aplicado"]:
+                return jsonify({"ok": True, "estado": "aplicado"})
+            if modo == "local":
+                if not (APPS_LOCALES and u.es_admin):
+                    return jsonify({"error": "Modo local no habilitado."}), 403
+                destino = _resolver_ruta_local(ctx["root"], ruta)
+                os.makedirs(os.path.dirname(destino), exist_ok=True)
+                with open(destino, "w", encoding="utf-8") as f:
+                    f.write(patch["nuevo"])
+            else:
+                _gh_escribir_archivo_raw(
+                    ctx["repo"], ctx["branch"], ruta, patch["nuevo"],
+                    f"JLG AI: aplica cambios en {ruta}", ctx["token"]
+                )
+            patch["aplicado"] = True
+            return jsonify({"ok": True, "estado": "aplicado"})
+
+        elif accion == "revert":
+            if not patch["aplicado"]:
+                return jsonify({"ok": True, "estado": "pendiente"})
+            if modo == "local":
+                if not (APPS_LOCALES and u.es_admin):
+                    return jsonify({"error": "Modo local no habilitado."}), 403
+                destino = _resolver_ruta_local(ctx["root"], ruta)
+                if patch["viejo"] is None:
+                    if os.path.exists(destino):
+                        os.remove(destino)
+                else:
+                    with open(destino, "w", encoding="utf-8") as f:
+                        f.write(patch["viejo"])
+            else:
+                if patch["viejo"] is None:
+                    _, sha = _gh_leer_archivo_raw(ctx["repo"], ctx["branch"], ruta, ctx["token"])
+                    ruta_enc = "/".join(quote(seg) for seg in ruta.strip("/").split("/"))
+                    _gh_api("DELETE", f"/repos/{ctx['repo']}/contents/{ruta_enc}", ctx["token"], {
+                        "message": f"JLG AI: revierte creación de {ruta}",
+                        "sha": sha,
+                        "branch": ctx["branch"],
+                    })
+                else:
+                    _gh_escribir_archivo_raw(
+                        ctx["repo"], ctx["branch"], ruta, patch["viejo"],
+                        f"JLG AI: revierte cambios en {ruta}", ctx["token"]
+                    )
+            patch["aplicado"] = False
+            return jsonify({"ok": True, "estado": "pendiente"})
+
+        return jsonify({"error": "Acción no válida"}), 400
+    except Exception as e:
+        return jsonify({"error": str(e)[:200]}), 500
+
+
+def herramientas_gemini_agente(incluir_terminal=False):
+    decls = [
+        types.FunctionDeclaration(
+            name="listar_archivos",
+            description="Lista las rutas de archivos del proyecto o repositorio para explorar su estructura.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "subcarpeta": types.Schema(type=types.Type.STRING, description="Subcarpeta opcional (vacío para la raíz)."),
+                },
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="buscar_en_codigo",
+            description="Busca un texto o expresión regular dentro de los archivos de código del proyecto.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "patron": types.Schema(type=types.Type.STRING, description="Texto o patrón regex a buscar."),
+                },
+                required=["patron"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="leer_archivo",
+            description="Lee el contenido de un archivo con números de línea para entenderlo antes de editar.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "ruta": types.Schema(type=types.Type.STRING, description="Ruta relativa del archivo, ej. app.py o templates/index.html"),
+                    "linea_inicio": types.Schema(type=types.Type.INTEGER, description="Línea inicial (1 por defecto)."),
+                    "linea_fin": types.Schema(type=types.Type.INTEGER, description="Línea final (260 por defecto)."),
+                },
+                required=["ruta"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="editar_archivo",
+            description="Edita un archivo existente reemplazando un bloque exacto de código por uno nuevo.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "ruta": types.Schema(type=types.Type.STRING, description="Ruta relativa del archivo."),
+                    "buscar": types.Schema(type=types.Type.STRING, description="Fragmento exacto actual en el archivo que deseas reemplazar."),
+                    "reemplazar": types.Schema(type=types.Type.STRING, description="Nuevo bloque de código que lo sustituirá."),
+                    "descripcion": types.Schema(type=types.Type.STRING, description="Explicación corta del cambio."),
+                },
+                required=["ruta", "buscar", "reemplazar"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="crear_archivo",
+            description="Crea un archivo nuevo o sobrescribe por completo un archivo existente.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "ruta": types.Schema(type=types.Type.STRING, description="Ruta relativa del archivo."),
+                    "contenido": types.Schema(type=types.Type.STRING, description="Contenido completo del archivo."),
+                    "descripcion": types.Schema(type=types.Type.STRING, description="Explicación corta del archivo."),
+                },
+                required=["ruta", "contenido"],
+            ),
+        ),
+    ]
+    if incluir_terminal:
+        decls.append(
+            types.FunctionDeclaration(
+                name="ejecutar_terminal",
+                description="Ejecuta un comando en la terminal dentro de la carpeta del proyecto (pruebas, linters, git status, etc.).",
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "comando": types.Schema(type=types.Type.STRING, description="Comando de terminal a ejecutar."),
+                    },
+                    required=["comando"],
+                ),
+            )
+        )
+    return [types.Tool(function_declarations=decls)]
+
+
+def ejecutar_herramienta_agente(nombre, args, uid, agente_cfg):
+    modo = agente_cfg["modo"]
+    auto_aplicar = agente_cfg["auto_aplicar"]
+
+    try:
+        if modo == "local":
+            root = agente_cfg["root"]
+
+            if nombre == "listar_archivos":
+                sub = (args.get("subcarpeta") or "").strip()
+                base = _resolver_ruta_local(root, sub) if sub else root
+                if not os.path.isdir(base):
+                    return {"error": f"No existe la carpeta '{sub}'"}, ""
+                archivos = []
+                for dirpath, dirnames, filenames in os.walk(base):
+                    dirnames[:] = [d for d in dirnames if d not in CARPETAS_IGNORADAS and not d.startswith(".")]
+                    for fn in sorted(filenames):
+                        if fn.endswith((".pyc", ".bak", ".db", ".sqlite3")):
+                            continue
+                        rel = os.path.relpath(os.path.join(dirpath, fn), root).replace("\\", "/")
+                        archivos.append(rel)
+                        if len(archivos) >= 250:
+                            break
+                    if len(archivos) >= 250:
+                        break
+                return {"archivos": archivos, "total": len(archivos)}, ""
+
+            if nombre == "buscar_en_codigo":
+                patron = (args.get("patron") or "").strip()
+                if not patron:
+                    return {"error": "Patrón vacío"}, ""
+                rx = re.compile(patron, re.IGNORECASE)
+                coincidencias = []
+                for dirpath, dirnames, filenames in os.walk(root):
+                    dirnames[:] = [d for d in dirnames if d not in CARPETAS_IGNORADAS and not d.startswith(".")]
+                    for fn in filenames:
+                        if fn.endswith((".pyc", ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".docx", ".xlsx", ".pptx", ".db")):
+                            continue
+                        full = os.path.join(dirpath, fn)
+                        rel = os.path.relpath(full, root).replace("\\", "/")
+                        try:
+                            with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                                for idx, linea in enumerate(f, 1):
+                                    if rx.search(linea):
+                                        coincidencias.append(f"{rel}:{idx}: {linea.strip()[:140]}")
+                                        if len(coincidencias) >= 50:
+                                            return {"coincidencias": coincidencias, "truncado": True}, ""
+                        except Exception:
+                            continue
+                return {"coincidencias": coincidencias}, ""
+
+            if nombre == "leer_archivo":
+                ruta = (args.get("ruta") or "").strip()
+                destino = _resolver_ruta_local(root, ruta)
+                if not os.path.isfile(destino):
+                    return {"error": f"No existe el archivo '{ruta}'"}, ""
+                ini = max(1, int(args.get("linea_inicio") or 1))
+                fin = max(ini, int(args.get("linea_fin") or (ini + 250)))
+                with open(destino, "r", encoding="utf-8", errors="replace") as f:
+                    lineas = f.readlines()
+                total = len(lineas)
+                trozo = [f"{i} | {lineas[i - 1].rstrip()}" for i in range(ini, min(fin, total) + 1)]
+                return {
+                    "ruta": ruta,
+                    "total_lineas": total,
+                    "rango": f"{ini}-{min(fin, total)}",
+                    "contenido": "\n".join(trozo)[:24000],
+                }, ""
+
+            if nombre == "editar_archivo":
+                ruta = (args.get("ruta") or "").strip()
+                buscar = args.get("buscar") or ""
+                reemplazar = args.get("reemplazar") or ""
+                destino = _resolver_ruta_local(root, ruta)
+                if not os.path.isfile(destino):
+                    return {"error": f"No existe el archivo '{ruta}'"}, ""
+                with open(destino, "r", encoding="utf-8", errors="replace") as f:
+                    viejo = f.read()
+
+                if buscar in viejo:
+                    nuevo = viejo.replace(buscar, reemplazar, 1)
+                else:
+                    viejo_norm = viejo.replace("\r\n", "\n")
+                    buscar_norm = buscar.replace("\r\n", "\n")
+                    if buscar_norm in viejo_norm:
+                        nuevo = viejo_norm.replace(buscar_norm, reemplazar, 1)
+                    else:
+                        return {
+                            "error": "No se encontró el bloque exacto 'buscar' en el archivo. Usa leer_archivo primero para copiar el texto exacto."
+                        }, ""
+
+                diff_txt = _generar_diff(ruta, viejo, nuevo)
+                if auto_aplicar:
+                    with open(destino, "w", encoding="utf-8") as f:
+                        f.write(nuevo)
+                pid = _registrar_patch(uid, "local", ruta, viejo, nuevo, auto_aplicar, {"root": root})
+                estado_tag = "aplicado" if auto_aplicar else "pendiente"
+                md_diff = f"\n```diff\n{diff_txt}```\n[[PATCH:{pid}:{estado_tag}]]\n\n"
+                return {"ok": True, "aplicado": auto_aplicar, "ruta": ruta}, md_diff
+
+            if nombre == "crear_archivo":
+                ruta = (args.get("ruta") or "").strip()
+                contenido = args.get("contenido") or ""
+                destino = _resolver_ruta_local(root, ruta)
+                viejo = None
+                if os.path.isfile(destino):
+                    with open(destino, "r", encoding="utf-8", errors="replace") as f:
+                        viejo = f.read()
+                diff_txt = _generar_diff(ruta, viejo or "", contenido)
+                if auto_aplicar:
+                    os.makedirs(os.path.dirname(destino), exist_ok=True)
+                    with open(destino, "w", encoding="utf-8") as f:
+                        f.write(contenido)
+                pid = _registrar_patch(uid, "local", ruta, viejo, contenido, auto_aplicar, {"root": root})
+                estado_tag = "aplicado" if auto_aplicar else "pendiente"
+                md_diff = f"\n```diff\n{diff_txt}```\n[[PATCH:{pid}:{estado_tag}]]\n\n"
+                return {"ok": True, "aplicado": auto_aplicar, "ruta": ruta}, md_diff
+
+            if nombre == "ejecutar_terminal":
+                cmd = (args.get("comando") or "").strip()
+                if not cmd:
+                    return {"error": "Comando vacío"}, ""
+                peligrosos = ("rm -rf /", "format ", "shutdown", "del /s /q c:\\", "rd /s /q c:\\")
+                if any(p in cmd.lower() for p in peligrosos):
+                    return {"error": "Comando bloqueado por seguridad."}, ""
+                proc = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True, timeout=25)
+                return {
+                    "returncode": proc.returncode,
+                    "stdout": (proc.stdout or "")[-4000:],
+                    "stderr": (proc.stderr or "")[-2000:],
+                }, ""
+
+        elif modo == "github":
+            repo = agente_cfg["repo"]
+            branch = agente_cfg["branch"]
+            token = agente_cfg["token"]
+            ctx_gh = {"repo": repo, "branch": branch, "token": token}
+
+            if nombre == "listar_archivos":
+                sub = (args.get("subcarpeta") or "").strip().strip("/")
+                tree = _gh_api("GET", f"/repos/{repo}/git/trees/{quote(branch)}?recursive=1", token)
+                archivos = []
+                for item in (tree.get("tree") or []):
+                    if item.get("type") != "blob":
+                        continue
+                    p = item.get("path") or ""
+                    if any(part in CARPETAS_IGNORADAS for part in p.split("/")):
+                        continue
+                    if sub and not p.startswith(sub + "/"):
+                        continue
+                    archivos.append(p)
+                    if len(archivos) >= 250:
+                        break
+                return {"repo": repo, "branch": branch, "archivos": archivos}, ""
+
+            if nombre == "buscar_en_codigo":
+                patron = (args.get("patron") or "").strip()
+                if not patron:
+                    return {"error": "Patrón vacío"}, ""
+                try:
+                    res = _gh_api("GET", f"/search/code?q={quote(patron)}+repo:{quote(repo)}&per_page=25", token)
+                    items = [it.get("path") for it in (res.get("items") or []) if it.get("path")]
+                    if items:
+                        return {"archivos_coincidentes": items}, ""
+                except Exception:
+                    pass
+                tree = _gh_api("GET", f"/repos/{repo}/git/trees/{quote(branch)}?recursive=1", token)
+                rx = re.compile(patron, re.IGNORECASE)
+                coincidencias = []
+                candidatos = [
+                    it["path"] for it in (tree.get("tree") or [])
+                    if it.get("type") == "blob"
+                    and not any(part in CARPETAS_IGNORADAS for part in it["path"].split("/"))
+                    and it["path"].endswith((".py", ".html", ".js", ".ts", ".css", ".json", ".md", ".yml", ".yaml", ".sql", ".cs"))
+                ][:25]
+                for p in candidatos:
+                    try:
+                        txt, _ = _gh_leer_archivo_raw(repo, branch, p, token)
+                        for idx, linea in enumerate(txt.splitlines(), 1):
+                            if rx.search(linea):
+                                coincidencias.append(f"{p}:{idx}: {linea.strip()[:140]}")
+                                if len(coincidencias) >= 40:
+                                    return {"coincidencias": coincidencias}, ""
+                    except Exception:
+                        continue
+                return {"coincidencias": coincidencias}, ""
+
+            if nombre == "leer_archivo":
+                ruta = (args.get("ruta") or "").strip().lstrip("/")
+                ini = max(1, int(args.get("linea_inicio") or 1))
+                fin = max(ini, int(args.get("linea_fin") or (ini + 250)))
+                txt, _ = _gh_leer_archivo_raw(repo, branch, ruta, token)
+                lineas = txt.splitlines()
+                total = len(lineas)
+                trozo = [f"{i} | {lineas[i - 1]}" for i in range(ini, min(fin, total) + 1)]
+                return {
+                    "ruta": ruta,
+                    "total_lineas": total,
+                    "rango": f"{ini}-{min(fin, total)}",
+                    "contenido": "\n".join(trozo)[:24000],
+                }, ""
+
+            if nombre == "editar_archivo":
+                ruta = (args.get("ruta") or "").strip().lstrip("/")
+                buscar = args.get("buscar") or ""
+                reemplazar = args.get("reemplazar") or ""
+                desc = (args.get("descripcion") or f"actualiza {ruta}").strip()
+                viejo, sha = _gh_leer_archivo_raw(repo, branch, ruta, token)
+
+                if buscar in viejo:
+                    nuevo = viejo.replace(buscar, reemplazar, 1)
+                else:
+                    viejo_norm = viejo.replace("\r\n", "\n")
+                    buscar_norm = buscar.replace("\r\n", "\n")
+                    if buscar_norm in viejo_norm:
+                        nuevo = viejo_norm.replace(buscar_norm, reemplazar, 1)
+                    else:
+                        return {
+                            "error": "No se encontró el bloque exacto 'buscar' en GitHub. Usa leer_archivo primero."
+                        }, ""
+
+                diff_txt = _generar_diff(ruta, viejo, nuevo)
+                commit_url = ""
+                if auto_aplicar:
+                    res_put = _gh_escribir_archivo_raw(repo, branch, ruta, nuevo, f"JLG AI: {desc}", token, sha=sha)
+                    commit_url = (res_put.get("commit") or {}).get("html_url", "")
+                pid = _registrar_patch(uid, "github", ruta, viejo, nuevo, auto_aplicar, ctx_gh)
+                estado_tag = "aplicado" if auto_aplicar else "pendiente"
+                md_diff = f"\n```diff\n{diff_txt}```\n[[PATCH:{pid}:{estado_tag}]]\n\n"
+                return {"ok": True, "aplicado": auto_aplicar, "ruta": ruta, "commit_url": commit_url}, md_diff
+
+            if nombre == "crear_archivo":
+                ruta = (args.get("ruta") or "").strip().lstrip("/")
+                contenido = args.get("contenido") or ""
+                desc = (args.get("descripcion") or f"crea {ruta}").strip()
+                viejo, sha = None, None
+                try:
+                    viejo, sha = _gh_leer_archivo_raw(repo, branch, ruta, token)
+                except Exception:
+                    pass
+                diff_txt = _generar_diff(ruta, viejo or "", contenido)
+                commit_url = ""
+                if auto_aplicar:
+                    res_put = _gh_escribir_archivo_raw(repo, branch, ruta, contenido, f"JLG AI: {desc}", token, sha=sha)
+                    commit_url = (res_put.get("commit") or {}).get("html_url", "")
+                pid = _registrar_patch(uid, "github", ruta, viejo, contenido, auto_aplicar, ctx_gh)
+                estado_tag = "aplicado" if auto_aplicar else "pendiente"
+                md_diff = f"\n```diff\n{diff_txt}```\n[[PATCH:{pid}:{estado_tag}]]\n\n"
+                return {"ok": True, "aplicado": auto_aplicar, "ruta": ruta, "commit_url": commit_url}, md_diff
+
+            if nombre == "ejecutar_terminal":
+                return {"error": "La terminal no está disponible en modo GitHub remoto; edita y haz commit directamente."}, ""
+
+        return {"error": f"Herramienta desconocida: {nombre}"}, ""
+    except Exception as e:
+        return {"error": str(e)[:240]}, ""
+
+
 # ---------------------------------------------------------------- lectura real de archivos adjuntos
 EXTENSIONES_TEXTO = {
     ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".jsx", ".tsx",
@@ -451,7 +1001,7 @@ def extraer_texto_archivo(datos, nombre, mimetype=""):
     return None, enviar_bytes
 
 
-# ---------------------------------------------------------------- #3: voz neuronal natural (Edge-TTS)
+# ---------------------------------------------------------------- voz neuronal natural (Edge-TTS)
 VOCES_PERMITIDAS = {
     "es-PE-CamilaNeural",
     "es-PE-AlexNeural",
@@ -544,7 +1094,6 @@ def extraer_urls_mensaje(texto):
 
 
 def leer_pagina_web(url, max_chars=12000):
-    """Descarga y extrae el texto limpio de una página web."""
     try:
         req = Request(
             url,
@@ -579,7 +1128,6 @@ def leer_pagina_web(url, max_chars=12000):
 
 
 def detectar_recordatorio(texto):
-    """Detecta recordatorios o temporizadores por tiempo relativo o reloj."""
     if not texto:
         return None, None
     original = texto.strip()
@@ -652,9 +1200,8 @@ def detectar_recordatorio(texto):
     return None, None
 
 
-# ---------------------------------------------------------------- #4: Word, Excel, PDF, PowerPoint + gráficos
+# ---------------------------------------------------------------- Word, Excel, PDF, PowerPoint + gráficos
 def limpiar_latin1(texto):
-    """Normaliza caracteres Unicode para fuentes estándar de FPDF."""
     reemplazos = {
         "—": "-", "–": "-", "“": '"', "”": '"', "‘": "'", "’": "'",
         "•": "-", "…": "...", "→": "->", "←": "<-", "✓": "OK",
@@ -665,7 +1212,6 @@ def limpiar_latin1(texto):
 
 
 def detectar_solicitud_archivo(texto):
-    """Detecta si el usuario pide crear Word (.docx), Excel (.xlsx), PDF (.pdf) o PowerPoint (.pptx)."""
     if not texto:
         return None, None
     original = texto.strip()
@@ -707,7 +1253,6 @@ def detectar_solicitud_archivo(texto):
 
 
 def generar_grafico_png(grafico_cfg):
-    """Genera un gráfico estadístico PNG con matplotlib a partir de datos estructurados."""
     if plt is None or not isinstance(grafico_cfg, dict):
         return None
     etiquetas = grafico_cfg.get("etiquetas") or []
@@ -768,7 +1313,6 @@ def generar_grafico_png(grafico_cfg):
 
 
 def investigar_para_documento(tema):
-    """Busca en internet desde dos ángulos para nutrir documentos con datos y cifras reales."""
     if not BUSQUEDA_WEB:
         return "", []
     try:
@@ -789,7 +1333,6 @@ def investigar_para_documento(tema):
 
 
 def generar_archivo_ia(tipo, tema, u, info_web="", fuentes=None):
-    """Investiga y construye .docx, .xlsx, .pdf o .pptx con datos reales y gráficos estadísticos."""
     graficos_temp = []
     try:
         if tipo == "pptx" and Presentation is None:
@@ -897,7 +1440,6 @@ def generar_archivo_ia(tipo, tema, u, info_web="", fuentes=None):
             prs.slide_height = Inches(7.5)
             blank_layout = prs.slide_layouts[6]
 
-            # Diapositiva 1: Portada ejecutiva oscura
             s_cover = prs.slides.add_slide(blank_layout)
             bg = s_cover.background
             bg.fill.solid()
@@ -930,7 +1472,6 @@ def generar_archivo_ia(tipo, tema, u, info_web="", fuentes=None):
             p_pie.font.color.rgb = RGBColor(148, 163, 184)
             p_pie.space_before = Pt(28)
 
-            # Diapositivas de contenido
             for sl in (data.get("diapositivas") or [])[:12]:
                 slide = prs.slides.add_slide(blank_layout)
                 s_bg = slide.background
@@ -959,7 +1500,6 @@ def generar_archivo_ia(tipo, tema, u, info_web="", fuentes=None):
                 tiene_tabla = len(tabla) >= 2 and isinstance(tabla[0], list) and len(tabla[0]) >= 2
                 tiene_visual = bool(ruta_chart or tiene_tabla)
 
-                # Columna izquierda de viñetas
                 ancho_vinetas = Inches(5.7) if tiene_visual else Inches(11.8)
                 v_box = slide.shapes.add_textbox(Inches(0.75), Inches(1.45), ancho_vinetas, Inches(5.4))
                 v_tf = v_box.text_frame
@@ -972,7 +1512,6 @@ def generar_archivo_ia(tipo, tema, u, info_web="", fuentes=None):
                     p.font.color.rgb = RGBColor(30, 41, 59)
                     p.space_after = Pt(14)
 
-                # Columna derecha: gráfico o tabla
                 if ruta_chart:
                     slide.shapes.add_picture(ruta_chart, Inches(6.75), Inches(1.55), width=Inches(5.85))
                 elif tiene_tabla:
@@ -1559,7 +2098,7 @@ def intentar_abrir_app(u, mensaje):
     return None, None
 
 
-# ---------------------------------------------------------------- motores IA (Gemini, DeepSeek, Grok)
+# ---------------------------------------------------------------- motores IA (Gemini, DeepSeek, Grok, Local Ollama)
 MODELOS_RESPALDO = [m.strip() for m in os.getenv(
     "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash,gemini-3.6-flash,gemini-3.1-flash-lite,gemini-3.7-flash").split(",") if m.strip()]
 
@@ -1618,8 +2157,8 @@ def generar_simple(contenidos, config=None, primero=None):
     raise error
 
 
-def stream_openai_compatible(base_url, api_key, modelo, system_prompt, contenidos):
-    """Streaming SSE para APIs compatibles con OpenAI (DeepSeek / Grok)."""
+def stream_openai_compatible(base_url, api_key, modelo, system_prompt, contenidos, timeout=45):
+    """Streaming SSE para APIs compatibles con OpenAI (DeepSeek, Grok y Ollama Local)."""
     mensajes = [{"role": "system", "content": system_prompt}]
     for c in contenidos:
         rol = "assistant" if c.role == "model" else "user"
@@ -1639,7 +2178,7 @@ def stream_openai_compatible(base_url, api_key, modelo, system_prompt, contenido
         method="POST",
     )
     try:
-        with urlopen(req, timeout=45) as resp:
+        with urlopen(req, timeout=timeout) as resp:
             for linea_raw in resp:
                 linea = linea_raw.decode("utf-8", errors="ignore").strip()
                 if not linea.startswith("data:"):
@@ -1742,6 +2281,21 @@ def chat():
     primero = MODELO_PRO if request.form.get("modo") == "avanzado" else MODELO
     motor = (request.form.get("motor") or "gemini").strip().lower()
     personalidad = (request.form.get("personalidad") or "default").strip().lower()
+    es_offline = (motor == "local")
+
+    # Parámetros del modo Local Offline (Ollama)
+    ollama_url = (request.form.get("ollama_url") or OLLAMA_URL_DEFAULT).strip().rstrip("/")
+    if ollama_url and not ollama_url.startswith(("http://", "https://")):
+        ollama_url = "http://" + ollama_url
+    modelo_local = (request.form.get("modelo_local") or OLLAMA_MODEL_DEFAULT).strip()
+
+    # Configuración del Agente de Código (Local o GitHub)
+    agente_modo = (request.form.get("agente_modo") or "off").strip().lower()
+    agente_ruta = (request.form.get("agente_ruta") or "").strip()
+    agente_repo = (request.form.get("agente_repo") or "").strip()
+    agente_branch = (request.form.get("agente_branch") or "main").strip() or "main"
+    agente_token = (request.form.get("agente_token") or os.getenv("GITHUB_TOKEN") or "").strip()
+    agente_auto = request.form.get("agente_auto", "1") == "1"
 
     if not texto and not archivo:
         return jsonify({"error": "No enviaste texto ni archivo."}), 400
@@ -1792,15 +2346,82 @@ def chat():
         tools=[types.Tool(google_search=types.GoogleSearch())] if BUSQUEDA_GOOGLE else None,
     )
 
-    respuesta_app, url_abrir = intentar_abrir_app(u, texto)
-    respuesta_rec, payload_rec = (None, None) if respuesta_app else detectar_recordatorio(texto)
-    tipo_archivo, tema_archivo = (None, None) if (respuesta_app or respuesta_rec or archivo) else detectar_solicitud_archivo(texto)
-    prompt_imagen = None if (respuesta_app or respuesta_rec or tipo_archivo or archivo) else detectar_solicitud_imagen(texto)
-    urls_leer = [] if (respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen) else extraer_urls_mensaje(texto)
+    es_agente = (agente_modo in ("local", "github")) and not es_offline
+    respuesta_app, url_abrir = (None, None) if es_agente else intentar_abrir_app(u, texto)
+    respuesta_rec, payload_rec = (None, None) if (es_agente or respuesta_app) else detectar_recordatorio(texto)
+    tipo_archivo, tema_archivo = (None, None) if (es_offline or es_agente or respuesta_app or respuesta_rec or archivo) else detectar_solicitud_archivo(texto)
+    prompt_imagen = None if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or archivo) else detectar_solicitud_imagen(texto)
+    urls_leer = [] if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen) else extraer_urls_mensaje(texto)
 
     def generar():
         trozos = []
-        if respuesta_app:
+        if es_offline:
+            if requiere_vision_binaria and not any(
+                getattr(p, "text", "").startswith("[Contenido extraído") for p in contenidos[-1].parts
+            ):
+                aviso_img = (
+                    "⚠️ El modelo local offline seleccionado procesa texto y documentos (PDF con texto, Word, Excel, código), "
+                    "pero no imágenes puras sin OCR.\n\n"
+                )
+                trozos.append(aviso_img)
+                yield aviso_img
+
+            try:
+                for chunk in stream_openai_compatible(
+                    f"{ollama_url}/v1/chat/completions", "ollama", modelo_local, sys_prompt, contenidos, timeout=120
+                ):
+                    trozos.append(chunk)
+                    yield chunk
+            except Exception as e:
+                aviso_off = (
+                    f"⚠️ **No se pudo conectar con tu modelo local ({modelo_local})** en `{ollama_url}`.\n\n"
+                    f"Detalle: `{str(e)[:140]}`\n\n"
+                    "**Cómo activarlo offline:**\n"
+                    "1. Abre una terminal y ejecuta: `ollama serve`\n"
+                    f"2. Asegúrate de tener el modelo descargado: `ollama pull {modelo_local}`\n"
+                    "3. Pulsa el botón **↻** en la barra superior para actualizar la lista de modelos."
+                )
+                trozos.append(aviso_off)
+                yield aviso_off
+
+        elif es_agente:
+            if agente_modo == "local":
+                if not (APPS_LOCALES and u.es_admin):
+                    aviso = (
+                        "⚠️ El **Agente Local** requiere ejecutar `app.py` en tu PC con `ENABLE_LOCAL_APPS=1`.\n\n"
+                        "Si estás usando JLG AI desde Render o el celular, cambia el selector a **Agente: GitHub** para editar tus repositorios directamente en la nube."
+                    )
+                    trozos.append(aviso)
+                    yield aviso
+                else:
+                    root = os.path.abspath(agente_ruta or BASE_DIR)
+                    if not os.path.isdir(root):
+                        aviso = f"⚠️ No encontré la carpeta local: `{root}`"
+                        trozos.append(aviso)
+                        yield aviso
+                    else:
+                        agente_cfg = {"modo": "local", "root": root, "auto_aplicar": agente_auto}
+                        yield from _ejecutar_bucle_agente(contenidos, sys_prompt, uid, agente_cfg, trozos)
+            else:
+                if not agente_repo or "/" not in agente_repo:
+                    aviso = "⚠️ Escribe el repositorio en formato `usuario/repositorio` en la barra del Agente GitHub."
+                    trozos.append(aviso)
+                    yield aviso
+                elif not agente_token:
+                    aviso = "⚠️ Falta el **GitHub Token** (configúralo como `GITHUB_TOKEN` en `.env`/Render o pégalo en la barra del Agente)."
+                    trozos.append(aviso)
+                    yield aviso
+                else:
+                    agente_cfg = {
+                        "modo": "github",
+                        "repo": agente_repo,
+                        "branch": agente_branch,
+                        "token": agente_token,
+                        "auto_aplicar": agente_auto,
+                    }
+                    yield from _ejecutar_bucle_agente(contenidos, sys_prompt, uid, agente_cfg, trozos)
+
+        elif respuesta_app:
             trozos.append(respuesta_app)
             yield respuesta_app
         elif respuesta_rec:
@@ -1955,7 +2576,7 @@ def chat():
         respuesta = "".join(trozos).strip() or "(sin respuesta)"
         db.session.add(Mensaje(conversacion_id=conv_id, rol="model", contenido=respuesta))
         db.session.commit()
-        if texto and not (respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen):
+        if texto and not (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen):
             threading.Thread(target=extraer_recuerdos, args=(uid, texto, respuesta), daemon=True).start()
 
     resp = Response(stream_with_context(generar()), mimetype="text/plain; charset=utf-8")
@@ -1967,6 +2588,85 @@ def chat():
     resp.headers["X-Accel-Buffering"] = "no"
     resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+def _ejecutar_bucle_agente(contenidos, sys_prompt, uid, agente_cfg, trozos):
+    es_local = agente_cfg["modo"] == "local"
+    sys_agente = (
+        sys_prompt
+        + "\n\nEstás en MODO AGENTE DE CÓDIGO. Tienes herramientas para explorar archivos, buscar en el código, "
+        "leer archivos, editarlos y crear archivos nuevos"
+        + (" y ejecutar comandos en la terminal." if es_local else " haciendo commits en GitHub.")
+        + "\nREGLAS DE TRABAJO:\n"
+        "1. Antes de editar un archivo, SIEMPRE usa `listar_archivos`, `buscar_en_codigo` o `leer_archivo` para ver el código real.\n"
+        "2. En `editar_archivo`, pasa en `buscar` el fragmento exacto que leíste.\n"
+        "3. No repitas bloques enormes de código en tu respuesta final porque los diffs ya se muestran automáticamente en el chat. "
+        "Resume brevemente qué cambiaste y por qué."
+    )
+    cfg_agente = types.GenerateContentConfig(
+        system_instruction=sys_agente,
+        tools=herramientas_gemini_agente(incluir_terminal=es_local),
+        temperature=0.2,
+    )
+
+    historial_trabajo = list(contenidos)
+    for _ in range(10):
+        try:
+            res = generar_simple(historial_trabajo, cfg_agente, primero=MODELO_PRO)
+        except Exception as e:
+            err = f"\n\n⚠️ {mensaje_error(e)}"
+            trozos.append(err)
+            yield err
+            return
+
+        cands = getattr(res, "candidates", None) or []
+        if not cands or not getattr(cands[0], "content", None):
+            break
+
+        cand_content = cands[0].content
+        historial_trabajo.append(cand_content)
+
+        llamadas = []
+        textos_paso = []
+        for p in (cand_content.parts or []):
+            if getattr(p, "function_call", None):
+                llamadas.append(p.function_call)
+            elif getattr(p, "text", None):
+                textos_paso.append(p.text)
+
+        if not llamadas:
+            final_txt = "".join(textos_paso).strip()
+            if final_txt:
+                trozos.append(final_txt)
+                yield final_txt
+            return
+
+        if textos_paso:
+            pensamiento = "".join(textos_paso).strip() + "\n\n"
+            trozos.append(pensamiento)
+            yield pensamiento
+
+        partes_resp = []
+        for fc in llamadas:
+            fn_name = fc.name
+            fn_args = dict(fc.args) if fc.args else {}
+            objetivo = fn_args.get("ruta") or fn_args.get("patron") or fn_args.get("comando") or fn_args.get("subcarpeta") or ""
+            badge = f"> 🛠️ **`{fn_name}`** {f'`{objetivo}`' if objetivo else ''}\n\n"
+            trozos.append(badge)
+            yield badge
+
+            resultado_dict, diff_md = ejecutar_herramienta_agente(fn_name, fn_args, uid, agente_cfg)
+            if diff_md:
+                trozos.append(diff_md)
+                yield diff_md
+
+            partes_resp.append(types.Part.from_function_response(name=fn_name, response=resultado_dict))
+
+        historial_trabajo.append(types.Content(role="user", parts=partes_resp))
+
+    aviso_limite = "\n\nℹ️ Se alcanzó el límite de pasos del agente para esta instrucción."
+    trozos.append(aviso_limite)
+    yield aviso_limite
 
 
 @app.post("/api/transcribir")
