@@ -85,7 +85,7 @@ REGISTRO_ABIERTO = os.getenv("ALLOW_REGISTRATION", "1") == "1"
 MODELO_MEMORIA = os.getenv("GEMINI_MEMORY_MODEL", "gemini-3.5-flash-lite")
 MAX_HISTORIAL = 30
 MAX_RECUERDOS = 100
-MAX_ARCHIVO_MB = 15
+MAX_ARCHIVO_MB = 50
 MAX_CHARS_ADJUNTO = 32000
 
 app = Flask(__name__)
@@ -321,6 +321,12 @@ def borrar_toda_memoria():
 
 ESTILOS_PERSONALIDAD = {
     "default": "",
+    "cupido": (
+        "Actúa como un wingman experto en carisma, seducción y conversación (estilo Liggo). "
+        "Ayuda al usuario a responder chats, historias o romper el hielo de forma natural, atractiva y con seguridad, "
+        "sin sonar robótico, intenso ni rogón. Usa español natural y cercano."
+    ),
+    "default": "",
     "directo": "Sé ultra conciso y ve directo al grano en pocas líneas o viñetas sin rodeos.",
     "tutor": "Actúa como un tutor paciente: explica paso a paso con ejemplos claros y verifica que se entienda.",
     "codigo": "Enfócate en ingeniería de software limpia: entrega código completo, optimizado y listo para producción.",
@@ -328,9 +334,45 @@ ESTILOS_PERSONALIDAD = {
 }
 
 
-def instrucciones_sistema(u, personalidad="default"):
+
+REGLAS_TONO_CUPIDO = {
+    "todos": (
+        "\n\nMODO CUPIDO (5 TONOS):\n"
+        "Si recibes una captura de chat/historia o un mensaje, haz una lectura rápida de la vibra (máximo 2 líneas) "
+        "y entrega exactamente 5 opciones listas para copiar y pegar:\n"
+        "- 😂 **Gracioso:** ingenioso y ligero para sacarle una sonrisa.\n"
+        "- 😏 **Coqueto:** con chispa, picardía sutil y confianza.\n"
+        "- 🔥 **Provocativo:** atrevido, retador y magnético sin cruzar la línea.\n"
+        "- 🥰 **Enamorador:** cálido, genuino y con detalle emocional que conecta.\n"
+        "- 🛡️ **Salvada épica:** respuesta maestra para salir de un visto, un silencio incómodo o una metida de pata."
+    ),
+    "gracioso": (
+        "\n\nMODO CUPIDO — TONO 😂 GRACIOSO:\n"
+        "Entrega 3 opciones de respuesta enfocadas 100% en humor inteligente, ironía ligera y frescura para hacerla reír sin parecer payaso."
+    ),
+    "coqueto": (
+        "\n\nMODO CUPIDO — TONO 😏 COQUETO:\n"
+        "Entrega 3 opciones con coqueteo sutil, juego de doble sentido elegante y seguridad."
+    ),
+    "provocativo": (
+        "\n\nMODO CUPIDO — TONO 🔥 PROVOCATIVO:\n"
+        "Entrega 3 opciones atrevidas, directas y retadoras que generen tensión positiva y curiosidad."
+    ),
+    "enamorador": (
+        "\n\nMODO CUPIDO — TONO 🥰 ENAMORADOR:\n"
+        "Entrega 3 opciones encantadoras, sinceras y con atención al detalle que transmitan interés real sin empalagar."
+    ),
+    "salvada_epica": (
+        "\n\nMODO CUPIDO — TONO 🛡️ SALVADA ÉPICA:\n"
+        "Analiza qué salió mal (visto, respuesta seca, malentendido o error) y entrega 3 respuestas maestras para darle la vuelta a la situación con humor y clase."
+    ),
+}
+
+def instrucciones_sistema(u, personalidad="default", cupido_tono="todos"):
     recuerdos = Recuerdo.query.filter_by(usuario_id=u.id).order_by(Recuerdo.id).all()
     extra_estilo = ESTILOS_PERSONALIDAD.get(personalidad, "")
+    if personalidad == "cupido":
+        estilo += REGLAS_TONO_CUPIDO.get(cupido_tono, REGLAS_TONO_CUPIDO["todos"])
     texto = (
         f"Eres JLG AI, un asistente personal útil, claro y cercano. Hablas con {u.nombre}. "
         "Responde en el idioma del usuario (normalmente español), usa Markdown cuando ayude "
@@ -2281,6 +2323,7 @@ def chat():
     primero = MODELO_PRO if request.form.get("modo") == "avanzado" else MODELO
     motor = (request.form.get("motor") or "gemini").strip().lower()
     personalidad = (request.form.get("personalidad") or "default").strip().lower()
+    cupido_tono = (request.form.get("cupido_tono") or "todos").strip().lower()
     es_offline = (motor == "local")
 
     # Parámetros del modo Local Offline (Ollama)
@@ -2331,6 +2374,8 @@ def chat():
 
     if texto:
         partes.append(types.Part.from_text(text=texto))
+    elif personalidad == "cupido":
+        partes.append(types.Part.from_text(text="Analiza esta captura de chat o historia y dame las respuestas listas según el tono elegido."))
     else:
         partes.append(types.Part.from_text(text=f"Analiza en detalle el archivo adjunto ({nombre_adjunto})."))
     contenidos.append(types.Content(role="user", parts=partes))
@@ -2340,7 +2385,7 @@ def chat():
     db.session.commit()
     conv_id, uid = conv.id, u.id
 
-    sys_prompt = instrucciones_sistema(u, personalidad)
+    sys_prompt = instrucciones_sistema(u, personalidad, cupido_tono)
     config = types.GenerateContentConfig(
         system_instruction=sys_prompt,
         tools=[types.Tool(google_search=types.GoogleSearch())] if BUSQUEDA_GOOGLE else None,

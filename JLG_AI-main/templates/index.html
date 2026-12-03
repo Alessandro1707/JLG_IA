@@ -45,6 +45,41 @@
       font-weight: 600;
     }
     .top-select option { background: #12121a; color: #f8fafc; }
+    .top-select.cupido-on {
+      background: rgba(244, 63, 94, 0.18);
+      border-color: rgba(244, 63, 94, 0.55);
+      color: #fda4af;
+      font-weight: 600;
+    }
+    .cupido-bar {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      padding: 8px 16px;
+      background: rgba(244, 63, 94, 0.09);
+      border-bottom: 1px solid rgba(244, 63, 94, 0.28);
+      font-size: 0.79rem;
+      color: #ffe4e6;
+    }
+    .cupido-bar[hidden] { display: none; }
+    .cupido-tone, .cupido-pill {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      color: #fecdd3;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.75rem;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .cupido-tone.active {
+      background: rgba(244, 63, 94, 0.38);
+      border-color: #fb7185;
+      color: #fff;
+      font-weight: 600;
+    }
+
 
     /* Barra de configuración del Agente de Código */
     .agent-bar {
@@ -465,6 +500,7 @@
         </select>
         <select class="top-select" id="personaSelect" title="Personalidad de respuesta">
           <option value="default">Equilibrado</option>
+          <option value="cupido">💘 Cupido</option>
           <option value="directo">Directo</option>
           <option value="tutor">Tutor</option>
           <option value="codigo">Código Pro</option>
@@ -482,6 +518,19 @@
         </div>
       </div>
     </header>
+
+        <!-- Barra del Modo Cupido (Wingman IA) -->
+    <div class="cupido-bar" id="cupidoBar" hidden>
+      <span>💘 <b>Cupido</b> · Tono:</span>
+      <button type="button" class="cupido-tone active" data-tono="todos">✨ Los 5</button>
+      <button type="button" class="cupido-tone" data-tono="gracioso">😂 Gracioso</button>
+      <button type="button" class="cupido-tone" data-tono="coqueto">😏 Coqueto</button>
+      <button type="button" class="cupido-tone" data-tono="provocativo">🔥 Provocativo</button>
+      <button type="button" class="cupido-tone" data-tono="enamorador">🥰 Enamorador</button>
+      <button type="button" class="cupido-tone" data-tono="salvada_epica">🛡️ Salvada épica</button>
+      <button type="button" class="cupido-pill" data-cupido="Responde a esta historia de Instagram (te cuento de qué trata): ">📲 Historia</button>
+      <button type="button" class="cupido-pill" data-cupido="Me dejó en visto o la cagué con esto, rescátame el chat: ">🆘 Rescate</button>
+    </div>
 
     <!-- Barra del Apartado Local / Offline (Ollama) -->
     <div class="offline-bar" id="offlineBar" hidden>
@@ -604,8 +653,26 @@
 </dialog>
 
 <script>
+function copiarTextoSeguro(texto) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return copiarTextoSeguro(texto).catch(() => fallbackCopiar(texto));
+  }
+  return Promise.resolve(fallbackCopiar(texto));
+}
+function fallbackCopiar(texto) {
+  const ta = document.createElement('textarea');
+  ta.value = texto;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try { document.execCommand('copy'); } catch {}
+  ta.remove();
+}
 const $ = (s) => document.querySelector(s);
-const state = { convId: null, file: null, controller: null, busy: false, convs: [], ultimoCodigoPreview: '' };
+const state = { convId: null, file: null, controller: null, busy: false, convs: [],
+  cupidoTono: localStorage.getItem('jlg-cupido-tono') || 'todos', ultimoCodigoPreview: '' };
 const esMac = /Mac|iPhone|iPad/.test(navigator.platform);
 $('#kbdNew').textContent = esMac ? '⌘K' : 'Ctrl K';
 
@@ -1059,7 +1126,7 @@ function burbujaModelo(texto) {
   pintar(row, row._texto);
   const copy = row.querySelector('[data-act=copy]');
   copy.onclick = () => {
-    navigator.clipboard.writeText(row._texto);
+    copiarTextoSeguro(row._texto);
     copy.querySelector('use').setAttribute('href', '#i-check'); copy.querySelector('span').textContent = 'Copiado';
     setTimeout(() => { copy.querySelector('use').setAttribute('href', '#i-copy'); copy.querySelector('span').textContent = 'Copiar'; }, 1500);
   };
@@ -1116,7 +1183,7 @@ function pintar(row, texto) {
       + '<button type="button" class="copy-code-btn">Copiar</button></div>';
 
     bar.querySelector('.copy-code-btn').onclick = (ev) => {
-      navigator.clipboard.writeText(rawCode);
+      copiarTextoSeguro(rawCode);
       ev.target.textContent = 'Copiado ✓';
       setTimeout(() => ev.target.textContent = 'Copiar', 1500);
     };
@@ -1394,6 +1461,7 @@ async function enviar() {
   fd.append('modo', modo);
   fd.append('motor', $('#motorSelect').value);
   fd.append('personalidad', $('#personaSelect').value);
+  fd.append('cupido_tono', state.cupidoTono || 'todos');
 
   // Parámetros de Modo Local Offline (Ollama)
   fd.append('ollama_url', ollamaUrlInp.value.trim() || 'http://127.0.0.1:11434');
@@ -1503,7 +1571,7 @@ document.addEventListener('drop', (e) => {
 });
 
 function ponerAdjunto(f) {
-  if (f.size > 15 * 1024 * 1024) return alert('El archivo supera 15 MB.');
+  if (f.size > 50 * 1024 * 1024) return alert('El archivo supera 50 MB.');
   state.file = f;
   $('#attachThumb').innerHTML = f.type.startsWith('image/')
     ? `<img src="${URL.createObjectURL(f)}" alt="">` : '<svg><use href="#i-file"/></svg>';
@@ -1794,7 +1862,36 @@ motorSel.value = localStorage.getItem('jlg-motor') || 'gemini';
 personaSel.value = localStorage.getItem('jlg-persona') || 'default';
 vozSel.value = localStorage.getItem('jlg-voz') || 'es-PE-CamilaNeural';
 motorSel.onchange = actualizarUIMotor;
-personaSel.onchange = () => localStorage.setItem('jlg-persona', personaSel.value);
+
+function actualizarUIPersona() {
+  const p = personaSel.value;
+  localStorage.setItem('jlg-persona', p);
+  const esCupido = (p === 'cupido');
+  personaSel.classList.toggle('cupido-on', esCupido);
+  const bar = $('#cupidoBar');
+  if (bar) bar.hidden = !esCupido;
+  if (esCupido && motorSel.value !== 'local') {
+    input.placeholder = '💘 Pega una captura de chat (Ctrl+V) o cuéntame qué pasó…';
+  }
+}
+document.querySelectorAll('.cupido-tone').forEach(btn => {
+  btn.onclick = () => {
+    state.cupidoTono = btn.dataset.tono;
+    localStorage.setItem('jlg-cupido-tono', state.cupidoTono);
+    document.querySelectorAll('.cupido-tone').forEach(b => b.classList.toggle('active', b.dataset.tono === state.cupidoTono));
+  };
+  btn.classList.toggle('active', btn.dataset.tono === state.cupidoTono);
+});
+document.querySelectorAll('.cupido-pill').forEach(btn => {
+  btn.onclick = () => {
+    input.value = btn.dataset.cupido;
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+  };
+});
+personaSel.onchange = actualizarUIPersona;
+actualizarUIPersona();
+
 vozSel.onchange = () => localStorage.setItem('jlg-voz', vozSel.value);
 actualizarUIMotor();
 
