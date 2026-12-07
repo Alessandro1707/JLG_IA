@@ -130,6 +130,20 @@ def login_requerido(f):
         return f(*args, **kwargs)
     return envoltura
 
+@app.context_processor
+def inyectar_seo():
+    base = (os.getenv("PUBLIC_URL") or request.url_root).rstrip("/")
+    return {
+        "seo": {
+            "titulo": "JLG AI · Asistente Personal Inteligente",
+            "descripcion": "Asistente personal con IA, voz, memoria, visión de pantalla, archivos y código.",
+            "url": request.base_url,
+            "canonical": request.base_url,
+            "base_url": base,
+            "imagen": f"{base}/static/og-image.png",
+            "nombre_sitio": "JLG AI",
+        }
+    }
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
