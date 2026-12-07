@@ -10,3 +10,6 @@ _original/
 .database_url
 generated_files/
 generated_images/
+
+.env
+api.env
