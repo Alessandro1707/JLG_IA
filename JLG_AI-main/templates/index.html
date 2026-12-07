@@ -4,12 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#07070a">
-  <title>JLG AI</title>
+  <title>JLG IA</title>
+  <meta name="robots" content="noindex">
+{% include '_iconos.html' %}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/styles/atom-one-dark.min.css">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+{% include '_gx_temprano.html' %}
   <script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/highlight.min.js"></script>
@@ -79,6 +82,114 @@
       color: #fff;
       font-weight: 600;
     }
+    /* Imágenes similares */
+    .md .img-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin: 8px 0; }
+    .md .img-sim { display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: #cbd5e1;
+      background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08); border-radius: 10px; overflow: hidden; }
+    .md .img-sim:hover { border-color: #c4f25a; }
+    .md .img-sim img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; margin: 0; border-radius: 0; }
+    .md .img-sim span { font-size: .68rem; padding: 0 7px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Panel flotante del modo pantalla */
+    .float-panel {
+      position: fixed; right: 18px; bottom: 110px; width: 360px; max-height: 76vh; z-index: 9000;
+      display: flex; flex-direction: column; background: #111118; color: #e5e7eb;
+      border: 1px solid rgba(196, 242, 90, .35); border-radius: 16px; overflow: hidden;
+      box-shadow: 0 18px 50px rgba(0,0,0,.55); font-size: .82rem;
+    }
+    .float-panel[hidden] { display: none; }
+    .float-panel.in-pip { position: static; width: 100%; height: 100vh; max-height: none; border: none; border-radius: 0; }
+    .fp-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px; cursor: move; user-select: none;
+      background: rgba(196, 242, 90, .08); border-bottom: 1px solid rgba(255,255,255,.07); }
+    .float-panel.in-pip .fp-head { cursor: default; }
+    .fp-head b { flex: 1; font-size: .8rem; }
+    .fp-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 8px #ef4444; animation: fpLatido 1.4s infinite; }
+    @keyframes fpLatido { 50% { opacity: .35; } }
+    .fp-btn { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); color: #e5e7eb;
+      border-radius: 8px; padding: 3px 8px; cursor: pointer; font-family: inherit; font-size: .75rem; }
+    .fp-btn:hover { border-color: #c4f25a; }
+    .fp-btn.on { background: rgba(196, 242, 90, .22); border-color: #c4f25a; color: #fff; }
+    .fp-video { width: 100%; max-height: 170px; object-fit: contain; background: #000; display: block; }
+    .float-panel.mini .fp-video, .float-panel.mini .fp-result, .float-panel.mini .fp-actions { display: none; }
+    .fp-actions { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px 0; }
+    .fp-result { flex: 1; min-height: 60px; overflow-y: auto; padding: 8px 12px; line-height: 1.5; }
+    .fp-result:empty::before { content: 'Escribe abajo o pulsa un atajo: JLG IA mirará tu pantalla en ese momento.'; color: #6b7280; }
+    .fp-result img { max-width: 100%; border-radius: 8px; }
+    .fp-result pre { white-space: pre-wrap; font-size: .72rem; }
+    .fp-result .img-grid { grid-template-columns: repeat(3, 1fr); }
+    .fp-form { display: flex; gap: 6px; padding: 8px 10px 10px; border-top: 1px solid rgba(255,255,255,.07); }
+    .fp-form textarea { flex: 1; resize: none; height: 38px; background: rgba(0,0,0,.35); color: #f8fafc;
+      border: 1px solid rgba(255,255,255,.15); border-radius: 10px; padding: 8px 10px; font-family: inherit; font-size: .8rem; outline: none; }
+    .fp-form textarea:focus { border-color: #c4f25a; }
+    .fp-send { background: #c4f25a; color: #111; border: none; border-radius: 10px; padding: 0 12px; font-weight: 700; cursor: pointer; }
+    .fp-send:disabled { opacity: .5; cursor: default; }
+    body.pip-body { margin: 0; background: #111118; }
+
+    /* Tarjeta de recordatorios del plan de estudios */
+    .plan-rem { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding: 10px 12px;
+      border-radius: 12px; background: rgba(245, 158, 11, .1); border: 1px solid rgba(245, 158, 11, .35); color: #fde68a; font-size: .82rem; }
+    .plan-rem b { color: #fff; }
+    .plan-rem label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .plan-rem .pr-txt { flex: 1; min-width: 200px; }
+    .plan-rem input[type=time] { background: rgba(0,0,0,.35); color: #fff; border: 1px solid rgba(255,255,255,.2);
+      border-radius: 8px; padding: 3px 6px; font-family: inherit; color-scheme: dark; }
+    .plan-rem button { background: rgba(245, 158, 11, .25); border: 1px solid rgba(245, 158, 11, .6); color: #fff;
+      border-radius: 8px; padding: 4px 10px; cursor: pointer; font-family: inherit; font-size: .78rem; font-weight: 600; }
+    .plan-rem button.off { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.2); color: #e5e7eb; font-weight: 500; }
+
+    .toast {
+      position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+      display: flex; align-items: center; gap: 14px; z-index: 9999;
+      background: #1c1c26; color: #f1f5f9; border: 1px solid rgba(255,255,255,.12);
+      border-radius: 12px; padding: 10px 14px; font-size: .85rem;
+      box-shadow: 0 10px 30px rgba(0,0,0,.45);
+    }
+    .toast button {
+      background: none; border: none; color: #c4f25a; font-weight: 600;
+      cursor: pointer; font-family: inherit; font-size: .85rem;
+    }
+    .cupido-pill { border-style: dashed; }
+    .cupido-pill:hover, .cupido-tone:hover { border-color: #fb7185; }
+    .cupido-sep { width: 1px; height: 18px; background: rgba(244, 63, 94, 0.35); margin: 0 2px; }
+    .cupido-select {
+      background: rgba(0, 0, 0, 0.3);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      color: #fecdd3;
+      border-radius: 999px;
+      padding: 4px 8px;
+      font-size: 0.75rem;
+      font-family: inherit;
+      outline: none;
+    }
+    .cupido-select option { background: #12121a; color: #f8fafc; }
+    .cupido-hint { margin-left: auto; font-size: 0.72rem; color: #fda4af; opacity: 0.85; }
+
+    /* Botón copiar en cada opción (citas) */
+    .md blockquote.copiable { position: relative; padding-right: 74px; }
+    .quote-copy {
+      position: absolute; top: 50%; right: 8px; transform: translateY(-50%);
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #e2e8f0; border-radius: 7px; padding: 2px 8px;
+      font-size: 0.72rem; font-family: inherit; cursor: pointer;
+    }
+    .quote-copy:hover { border-color: #fb7185; color: #fff; }
+
+    /* Barra de APIs externas (DeepSeek / Grok) */
+    .api-bar {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 8px 16px;
+      background: rgba(99, 102, 241, 0.09);
+      border-bottom: 1px solid rgba(99, 102, 241, 0.3);
+      font-size: 0.8rem; color: #e0e7ff;
+    }
+    .api-bar[hidden] { display: none; }
+    .api-bar a { color: #a5b4fc; text-decoration: none; font-size: 0.75rem; }
+    .api-bar a:hover { text-decoration: underline; }
+    .api-msg { font-size: 0.74rem; color: #c7d2fe; opacity: 0.9; }
+    .api-msg.err { color: #fca5a5; opacity: 1; }
+    .api-msg.ok { color: #86efac; opacity: 1; }
+    .api-dot.warn { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
 
 
     /* Barra de configuración del Agente de Código */
@@ -443,6 +554,7 @@
   <symbol id="i-close" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
   <symbol id="i-bulb" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.8-1.7 1.7-1.7H16a5 5 0 0 0 5-5C21 6.4 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.3" fill="currentColor"/><circle cx="10" cy="7" r="1.3" fill="currentColor"/><circle cx="14.5" cy="7" r="1.3" fill="currentColor"/><circle cx="17" cy="11" r="1.3" fill="currentColor"/></symbol>
   <symbol id="i-cal" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5"/></symbol>
 </svg>
 
@@ -453,7 +565,7 @@
   <!-- ============ Barra lateral ============ -->
   <aside class="sidebar" id="sidebar">
     <div class="side-head">
-      <div class="brand"><span class="orb orb-xs"></span><span class="brand-name">JLG<em>AI</em></span></div>
+      <div class="brand"><span class="orb orb-xs"></span><span class="brand-name">JLG<em>IA</em></span></div>
       <button class="icon-btn" id="toggleSidebar" title="Ocultar panel"><svg><use href="#i-panel"/></svg></button>
     </div>
 
@@ -470,6 +582,7 @@
 
     <div class="side-foot">
       <button class="side-item" id="openMemory"><svg><use href="#i-memory"/></svg><span>Mi memoria</span><b id="memCount"></b></button>
+      <button class="side-item" type="button" data-gx-abrir><svg><use href="#i-palette"/></svg><span>Personalizar (estilo GX)</span></button>
       <div class="user-row">
         <div class="avatar">{{ usuario.nombre[0]|upper }}</div>
         <div class="user-info"><strong>{{ usuario.nombre }}</strong><small>{{ 'Administrador' if usuario.es_admin else 'Usuario' }}</small></div>
@@ -484,6 +597,7 @@
     <header class="topbar">
       <button class="icon-btn" id="openSidebar" title="Mostrar panel"><svg><use href="#i-panel"/></svg></button>
       <div class="topbar-title" id="topTitle">Nuevo chat</div>
+      <button class="icon-btn" type="button" data-gx-abrir title="Personalizar: colores, fondo, RGB y sonidos"><svg><use href="#i-palette"/></svg></button>
       <div class="top-controls">
         <select class="top-select" id="agenteSelect" title="Agente de código (edita archivos directamente)">
           <option value="off">Agente: Off</option>
@@ -519,7 +633,7 @@
       </div>
     </header>
 
-        <!-- Barra del Modo Cupido (Wingman IA) -->
+    <!-- Barra del Modo Cupido (Wingman IA) -->
     <div class="cupido-bar" id="cupidoBar" hidden>
       <span>💘 <b>Cupido</b> · Tono:</span>
       <button type="button" class="cupido-tone active" data-tono="todos">✨ Los 5</button>
@@ -528,8 +642,36 @@
       <button type="button" class="cupido-tone" data-tono="provocativo">🔥 Provocativo</button>
       <button type="button" class="cupido-tone" data-tono="enamorador">🥰 Enamorador</button>
       <button type="button" class="cupido-tone" data-tono="salvada_epica">🛡️ Salvada épica</button>
-      <button type="button" class="cupido-pill" data-cupido="Responde a esta historia de Instagram (te cuento de qué trata): ">📲 Historia</button>
-      <button type="button" class="cupido-pill" data-cupido="Me dejó en visto o la cagué con esto, rescátame el chat: ">🆘 Rescate</button>
+      <span class="cupido-sep"></span>
+      <select class="cupido-select" id="cupidoPlataforma" title="Dónde estás hablando">
+        <option value="auto">📱 Cualquier app</option>
+        <option value="whatsapp">WhatsApp</option>
+        <option value="instagram">Instagram</option>
+        <option value="tinder">Tinder</option>
+        <option value="bumble">Bumble / Hinge</option>
+      </select>
+      <span class="cupido-sep"></span>
+      <button type="button" class="cupido-pill" data-tono-pill="todos" data-cupido="Dame un primer mensaje para romper el hielo. Esto es lo que sé de su perfil o de su historia: ">👋 Primer mensaje</button>
+      <button type="button" class="cupido-pill" data-tono-pill="todos" data-cupido="Responde a esta historia de Instagram (te cuento de qué trata): ">📲 Historia</button>
+      <button type="button" class="cupido-pill" data-tono-pill="coqueto" data-cupido="La conversación va bien, ayúdame a proponerle una cita sin que suene forzado. Contexto: ">📅 Pedir cita</button>
+      <button type="button" class="cupido-pill" data-tono-pill="salvada_epica" data-cupido="Me dejó en visto o la cagué con esto, rescátame el chat: ">🆘 Rescate</button>
+      <button type="button" class="cupido-pill" data-cupido="Analiza esta conversación: ¿le intereso? Dame el nivel de interés y qué debería responder. ">🔍 ¿Le gusto?</button>
+      <span class="cupido-hint">Pega una captura con Ctrl+V</span>
+    </div>
+
+    <!-- Barra de APIs externas (DeepSeek / Grok) -->
+    <div class="api-bar" id="apiBar" hidden>
+      <span class="offline-status">
+        <span class="offline-dot api-dot" id="apiDot"></span>
+        <span id="apiStatusTxt">Comprobando API…</span>
+      </span>
+      <select class="agent-input" id="apiModelSelect" title="Modelo de la API" style="min-width: 190px;"></select>
+      <button type="button" class="art-btn" id="apiTestBtn" title="Comprueba la clave, el saldo y lista los modelos">Probar API</button>
+      <span class="api-msg" id="apiMsg"></span>
+      <span style="margin-left:auto; display:inline-flex; gap:10px;">
+        <a id="apiConsola" href="#" target="_blank" rel="noopener">🔑 Conseguir clave</a>
+        <a id="apiDocs" href="#" target="_blank" rel="noopener">📘 Documentación</a>
+      </span>
     </div>
 
     <!-- Barra del Apartado Local / Offline (Ollama) -->
@@ -550,7 +692,7 @@
     <!-- Barra del Agente de Código (Local o GitHub) -->
     <div class="agent-bar" id="agentBar" hidden>
       <span id="agentModeLabel">🛠️ <b>Agente de Código</b></span>
-      <input class="agent-input" id="agentLocalPath" placeholder="Ruta del proyecto (vacío = carpeta JLG AI)" hidden>
+      <input class="agent-input" id="agentLocalPath" placeholder="Ruta del proyecto (vacío = carpeta JLG IA)" hidden>
       <input class="agent-input" id="agentGhRepo" list="ghReposList" placeholder="usuario/repositorio" hidden>
       <datalist id="ghReposList"></datalist>
       <input class="agent-input short" id="agentGhBranch" value="main" placeholder="rama" hidden>
@@ -604,11 +746,11 @@
           <button class="icon-btn tiny" id="removeAttach" title="Quitar"><svg><use href="#i-close"/></svg></button>
         </div>
         <div class="wave" id="wave" hidden></div>
-        <textarea id="input" rows="1" placeholder="Escribe a JLG AI o usa / para comandos rápidos…"></textarea>
+        <textarea id="input" rows="1" placeholder="Escribe a JLG IA o usa / para comandos rápidos…"></textarea>
         <div class="dock-row">
           <input type="file" id="fileInput" accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.tsv,.txt,.md,.py,.js,.ts,.html,.css,.json,.sql,.cs,.java,.xml,.yaml,.yml,text/*,audio/*" hidden>
           <button class="icon-btn" id="attachBtn" title="Adjuntar imagen, Word, Excel, PDF o código"><svg><use href="#i-clip"/></svg></button>
-          <button class="icon-btn" id="screenBtn" title="Compartir pantalla con JLG AI"><svg><use href="#i-screen"/></svg></button>
+          <button class="icon-btn" id="screenBtn" title="Compartir pantalla con JLG IA"><svg><use href="#i-screen"/></svg></button>
           <button class="icon-btn" id="micBtn" title="Dictar por voz"><svg><use href="#i-mic"/></svg></button>
           <button class="icon-btn" id="handsFreeBtn" title="Modo Manos Libres (conversación continua sin tocar nada)"><svg><use href="#i-headset"/></svg></button>
           <span class="rec-label" id="recLabel" hidden>Escuchando · toca para parar</span>
@@ -616,9 +758,32 @@
           <button class="send-btn" id="sendBtn" title="Enviar" disabled><svg><use href="#i-arrow"/></svg></button>
         </div>
       </div>
-      <p class="hint"><kbd>/</kbd> comandos · <kbd>Enter</kbd> enviar · <kbd>Shift</kbd>+<kbd>Enter</kbd> nueva línea · JLG AI puede equivocarse</p>
+      <p class="hint"><kbd>/</kbd> comandos · <kbd>Enter</kbd> enviar · <kbd>Shift</kbd>+<kbd>Enter</kbd> nueva línea · JLG IA puede equivocarse</p>
     </footer>
   </main>
+
+  <!-- ============ Modo pantalla: panel flotante ============ -->
+  <div class="float-panel" id="floatPanel" hidden>
+    <div class="fp-head" id="fpHead">
+      <span class="fp-dot"></span><b>JLG IA · viendo tu pantalla</b>
+      <button type="button" class="fp-btn" id="fpPip" title="Ventana flotante encima de todas tus apps">⧉ Flotar</button>
+      <button type="button" class="fp-btn" id="fpMini" title="Minimizar">—</button>
+      <button type="button" class="fp-btn" id="fpStop" title="Dejar de compartir pantalla">✕</button>
+    </div>
+    <video class="fp-video" id="fpVideo" muted playsinline autoplay></video>
+    <div class="fp-actions">
+      <button type="button" class="fp-btn" data-fp="¿Qué ves en mi pantalla? Explícamelo breve.">👁 ¿Qué ves?</button>
+      <button type="button" class="fp-btn" data-fp="Explícame paso a paso lo que hay en pantalla.">💡 Explícame</button>
+      <button type="button" class="fp-btn" data-fp="¿Hay algún error en mi pantalla? Dime cómo solucionarlo.">🐞 Errores</button>
+      <button type="button" class="fp-btn" data-fp="Busca imágenes similares a lo que se ve en mi pantalla.">🔎 Similares</button>
+      <button type="button" class="fp-btn" id="fpVivo" title="Cuando cambie lo que muestras, busca imágenes parecidas sola">🔴 Similares en vivo</button>
+    </div>
+    <div class="fp-result md" id="fpResult"></div>
+    <div class="fp-form">
+      <textarea id="fpInput" placeholder="Pregunta sobre tu pantalla…"></textarea>
+      <button type="button" class="fp-send" id="fpSend" title="Enviar">➤</button>
+    </div>
+  </div>
 
   <!-- ============ Panel de vista previa en vivo (Artifacts) ============ -->
   <aside class="artifact-panel" id="artifactPanel" hidden>
@@ -641,7 +806,7 @@
 <dialog class="modal" id="memoryModal">
   <div class="modal-head">
     <span class="orb orb-sm"></span>
-    <div><h2>Mi memoria</h2><p>Lo que JLG AI sabe de ti y usa en todos tus chats.</p></div>
+    <div><h2>Mi memoria</h2><p>Lo que JLG IA sabe de ti y usa en todos tus chats.</p></div>
     <button class="icon-btn" id="closeMemory"><svg><use href="#i-close"/></svg></button>
   </div>
   <ul class="memory-list" id="memoryList"></ul>
@@ -677,13 +842,49 @@ const esMac = /Mac|iPhone|iPad/.test(navigator.platform);
 $('#kbdNew').textContent = esMac ? '⌘K' : 'Ctrl K';
 
 marked.setOptions({ breaks: true, gfm: true });
+const RE_MARCA_REC = /\n*\[\[RECORDATORIOS:([A-Za-z0-9_=-]+)\]\]/;
+function quitarMarcadores(t) { return (t || '').replace(RE_MARCA_REC, ''); }
+function leerMarcaPlan(t) {
+  const m = (t || '').match(RE_MARCA_REC);
+  if (!m) return null;
+  try {
+    const b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch { return null; }
+}
+
 const renderMD = (t) => {
-  try { return DOMPurify.sanitize(marked.parse(t || '')); }
+  t = quitarMarcadores(t);
+  try { return DOMPurify.sanitize(marked.parse(t || ''), { ADD_ATTR: ['target', 'referrerpolicy', 'loading'] }); }
   catch { const d = document.createElement('div'); d.textContent = t || ''; return d.innerHTML; }
 };
 
 const h = new Date().getHours();
 $('#saludo').textContent = h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+
+// Aviso pequeño abajo con botón opcional (p. ej. «Deshacer»)
+function mostrarToast(texto, accion, ms, alTerminar) {
+  document.querySelectorAll('.toast').forEach(t => t._cerrar && t._cerrar(false));
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.innerHTML = '<span></span>' + (accion ? '<button type="button"></button>' : '');
+  t.querySelector('span').textContent = texto;
+  let hecho = false;
+  t._cerrar = (deshecho) => {
+    if (hecho) return; hecho = true;
+    clearTimeout(timer); t.remove();
+    alTerminar && alTerminar(deshecho);
+  };
+  if (accion) {
+    const b = t.querySelector('button');
+    b.textContent = accion;
+    b.onclick = () => t._cerrar(true);
+  }
+  const timer = setTimeout(() => t._cerrar(false), ms || 4000);
+  document.body.appendChild(t);
+}
+window.addEventListener('beforeunload', () => document.querySelectorAll('.toast').forEach(t => t._cerrar && t._cerrar(false)));
 
 async function api(url, opts = {}) {
   const r = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
@@ -868,10 +1069,15 @@ function pintarRecordatorios() {
   for (const r of recordatorios) {
     const rest = Math.ceil((r.venceEn - ahoraMs) / 1000);
     if (rest <= 0) {
+      // Sesiones del plan que pasaron hace más de 2 h (app cerrada): se descartan sin avisar
+      if (r.plan && rest < -7200) continue;
       sonarAlarma();
       leerEnVoz(`Recordatorio: ${r.texto}`);
-      burbujaModelo(`⏰ **Recordatorio cumplido:** ${r.texto}`);
+      burbujaModelo(`⏰ **${r.tipo === 'reunion' ? '📅 ' : r.plan ? '📚 ' : ''}Recordatorio:** ${r.texto}`);
       scrollAbajo(true);
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try { new Notification(r.tipo === 'reunion' ? 'JLG IA · Reunión' : r.plan ? 'JLG IA · Hora de estudiar' : 'JLG IA · Recordatorio', { body: r.texto, icon: '/static/icons/icon-192.png' }); } catch {}
+      }
     } else {
       activos.push(r);
     }
@@ -880,13 +1086,130 @@ function pintarRecordatorios() {
     recordatorios = activos;
     guardarRecordatorios();
   }
-  cont.innerHTML = recordatorios.map(r => {
+  // Los avisos de un plan se agrupan en una sola etiqueta con la próxima sesión
+  const planes = {};
+  for (const r of recordatorios) {
+    if (!r.plan) continue;
+    if (!planes[r.plan] || r.venceEn < planes[r.plan].venceEn) planes[r.plan] = { ...r, total: 0 };
+  }
+  for (const r of recordatorios) if (r.plan) planes[r.plan].total++;
+  const etiquetasPlan = Object.values(planes).map(p =>
+    `<div class="rem-badge"><span class="rem-dot"></span><span>${p.tipo === 'reunion'
+      ? `📅 ${p.planTitulo || 'Reunión'} · aviso: ${fechaCorta(p.venceEn)}`
+      : `📚 ${p.planTitulo || 'Estudio'} · próxima: ${fechaCorta(p.venceEn)} (${p.total})`}</span>`
+    + `<button type="button" class="badge-stop" title="Quitar los avisos de este plan" onclick="quitarPlanRecordatorios('${p.plan}')">✕</button></div>`).join('');
+  cont.innerHTML = etiquetasPlan + recordatorios.filter(r => !r.plan).map(r => {
     const s = Math.max(0, Math.ceil((r.venceEn - ahoraMs) / 1000));
     const min = Math.floor(s / 60);
     const seg = String(s % 60).padStart(2, '0');
     return `<div class="rem-badge"><span class="rem-dot"></span><span>⏰ ${r.texto} (${min}:${seg})</span>`
       + `<button type="button" class="badge-stop" onclick="cancelarRecordatorio(${r.id})">✕</button></div>`;
   }).join('');
+}
+
+// ---------- recordatorios del plan de estudios
+const DIAS_CORTOS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+function planesVistos() { return JSON.parse(localStorage.getItem('jlg-planes-vistos') || '[]'); }
+function marcarPlanVisto(id) {
+  const v = planesVistos();
+  if (!v.includes(id)) { v.push(id); localStorage.setItem('jlg-planes-vistos', JSON.stringify(v.slice(-50))); }
+}
+function planActivo(id) { return recordatorios.some(r => r.plan === id); }
+function horaPlan(plan) { return localStorage.getItem('jlg-plan-hora-' + plan.id) || plan.hora || '19:00'; }
+
+function activarPlanRecordatorios(plan, hora) {
+  hora = hora || horaPlan(plan);
+  localStorage.setItem('jlg-plan-hora-' + plan.id, hora);
+  recordatorios = recordatorios.filter(r => r.plan !== plan.id);
+  const [hh, mm] = hora.split(':').map(Number);
+  let n = 0;
+  for (const a of plan.avisos || []) {
+    // Reuniones: avisos con la hora exacta ya calculada en el servidor
+    if (!(a.ts > Date.now())) continue;
+    recordatorios.push({ id: Date.now() + Math.random(), plan: plan.id, tipo: plan.tipo, planTitulo: plan.titulo, venceEn: a.ts, texto: a.t });
+    n++;
+  }
+  for (const s of plan.sesiones || []) {
+    const [y, mo, d] = s.f.split('-').map(Number);
+    const vence = new Date(y, mo - 1, d, hh, mm, 0, 0).getTime();
+    if (vence <= Date.now()) continue;
+    recordatorios.push({ id: Date.now() + Math.random(), plan: plan.id, planTitulo: plan.titulo, venceEn: vence,
+      texto: `Hora de estudiar ${plan.titulo}: ${s.t}${s.m ? ` (${s.m} min)` : ''}` });
+    n++;
+  }
+  marcarPlanVisto(plan.id);
+  guardarRecordatorios();
+  pintarRecordatorios();
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+  return n;
+}
+function quitarPlanRecordatorios(id) {
+  recordatorios = recordatorios.filter(r => r.plan !== id);
+  marcarPlanVisto(id);
+  guardarRecordatorios();
+  pintarRecordatorios();
+  document.querySelectorAll(`.plan-rem[data-plan="${id}"]`).forEach(el => el._refrescar && el._refrescar());
+}
+window.quitarPlanRecordatorios = quitarPlanRecordatorios;
+
+function tarjetaPlanRecordatorios(plan) {
+  const card = document.createElement('div');
+  card.className = 'plan-rem';
+  card.dataset.plan = plan.id;
+  if (plan.tipo === 'reunion') {
+    card._refrescar = () => {
+      const activo = planActivo(plan.id);
+      const paso = !(plan.avisos || []).some(a => a.ts > Date.now());
+      card.innerHTML = `<span class="pr-txt">⏰ ${paso ? '<b>Reunión</b> · el aviso ya pasó'
+        : activo ? `<b>Aviso activado</b> · te aviso ${plan.aviso_min} min antes (${fechaCorta(plan.avisos[0].ts)})`
+        : `<b>Aviso</b> · avísame ${plan.aviso_min} min antes de la reunión`}</span>`
+        + (paso ? '' : `<button type="button" class="${activo ? 'off' : ''}">${activo ? 'Quitar aviso' : 'Activar aviso'}</button>`);
+      const b = card.querySelector('button');
+      if (b) b.onclick = () => {
+        if (planActivo(plan.id)) quitarPlanRecordatorios(plan.id);
+        else activarPlanRecordatorios(plan);
+        card._refrescar();
+      };
+    };
+    card._refrescar();
+    return card;
+  }
+  card._refrescar = () => {
+    const activo = planActivo(plan.id);
+    const pendientes = recordatorios.filter(r => r.plan === plan.id).length;
+    card.innerHTML = `<span class="pr-txt">⏰ ${activo
+      ? `<b>Recordatorios activados</b> · te aviso en cada sesión (${pendientes} pendientes)`
+      : `<b>Recordatorios</b> · avísame en cada sesión del plan (${(plan.sesiones || []).length} sesiones)`}</span>
+      <label>a las <input type="time" value="${horaPlan(plan)}"></label>
+      <button type="button" class="${activo ? 'off' : ''}">${activo ? 'Quitar avisos' : 'Activar avisos'}</button>`;
+    const inp = card.querySelector('input');
+    inp.onchange = () => { if (planActivo(plan.id)) activarPlanRecordatorios(plan, inp.value); else localStorage.setItem('jlg-plan-hora-' + plan.id, inp.value); card._refrescar(); };
+    card.querySelector('button').onclick = () => {
+      if (planActivo(plan.id)) quitarPlanRecordatorios(plan.id);
+      else {
+        const n = activarPlanRecordatorios(plan, inp.value);
+        mostrarToast(n ? `Listo: ${n} avisos programados a las ${inp.value}` : 'Todas las sesiones de este plan ya pasaron', null, 3500);
+      }
+      card._refrescar();
+    };
+  };
+  card._refrescar();
+  return card;
+}
+
+// Al terminar de generar un plan nuevo, se activan solos (una vez por plan)
+function autoActivarPlan(texto) {
+  const plan = leerMarcaPlan(texto);
+  if (!plan || planesVistos().includes(plan.id)) return;
+  const n = activarPlanRecordatorios(plan);
+  document.querySelectorAll(`.plan-rem[data-plan="${plan.id}"]`).forEach(el => el._refrescar && el._refrescar());
+  if (n) mostrarToast(plan.tipo === 'reunion' ? `⏰ Te avisaré ${plan.aviso_min} min antes de «${plan.titulo}»`
+    : `⏰ ${n} recordatorios de estudio programados a las ${horaPlan(plan)}`, null, 4500);
+}
+
+function fechaCorta(ms) {
+  const d = new Date(ms);
+  return `${DIAS_CORTOS[d.getDay()]} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 window.cancelarRecordatorio = (id) => {
@@ -935,10 +1258,15 @@ function pintarLista(filtro = '') {
     item.onclick = async (e) => {
       const act = e.target.closest('button')?.dataset.act;
       if (act === 'del') {
-        if (!confirm('¿Eliminar este chat?')) return;
-        await api(`/api/conversaciones/${c.id}`, { method: 'DELETE' });
+        // Sin ventana de confirmación: se oculta al momento y hay 5 s para deshacer
+        item.remove();
         if (state.convId === c.id) nuevaConversacion();
-        return cargarConversaciones($('#searchConv').value.trim());
+        mostrarToast('Chat eliminado', 'Deshacer', 5000, async (deshecho) => {
+          if (deshecho) return cargarConversaciones($('#searchConv').value.trim());
+          await fetch(`/api/conversaciones/${c.id}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+          cargarConversaciones($('#searchConv').value.trim());
+        });
+        return;
       }
       if (act === 'ren') {
         const t = prompt('Nuevo nombre', c.titulo);
@@ -1035,8 +1363,9 @@ function estaViendoPantalla() {
 function actualizarUIPantalla() {
   const activa = estaViendoPantalla();
   $('#screenBtn').classList.toggle('active', activa);
-  $('#screenBtn').title = activa ? 'Detener visión de pantalla' : 'Compartir pantalla con JLG AI';
+  $('#screenBtn').title = activa ? 'Detener visión de pantalla' : 'Compartir pantalla con JLG IA';
   $('#screenBadge').hidden = !activa;
+  if (typeof mostrarPanelFlotante === 'function' && window.fpListo) mostrarPanelFlotante(activa);
 }
 
 async function iniciarPantalla() {
@@ -1091,6 +1420,153 @@ function pideVerPantalla(texto) {
     || /\bque\s+(ves|hay|aparece|sale)\s+en\s+(mi\s+|la\s+)?pantalla\b/.test(t);
 }
 
+// ---------------------------------------------------------- panel flotante del modo pantalla
+const floatPanel = $('#floatPanel');
+const fpResult = $('#fpResult');
+const fpInput = $('#fpInput');
+const fpVideo = $('#fpVideo');
+const fpPipBtn = $('#fpPip'), fpVivoBtn = $('#fpVivo'), fpSendBtn = $('#fpSend');
+const fpHeadEl = $('#fpHead'), fpStopBtn = $('#fpStop'), fpMiniBtn = $('#fpMini');
+let pipVentana = null;
+let vivoTimer = null, vivoHuella = null, vivoUltimo = 0;
+
+function mostrarPanelFlotante(activa) {
+  window.fpActivo = activa;
+  window.pipFpResult = fpResult;
+  floatPanel.hidden = !activa;
+  if (activa) {
+    fpVideo.srcObject = screenStream;
+    fpVideo.play().catch(() => {});
+    const pos = JSON.parse(localStorage.getItem('jlg-fp-pos') || 'null');
+    if (pos && !floatPanel.classList.contains('in-pip')) {
+      floatPanel.style.left = Math.min(pos.x, innerWidth - 120) + 'px';
+      floatPanel.style.top = Math.min(pos.y, innerHeight - 60) + 'px';
+      floatPanel.style.right = 'auto'; floatPanel.style.bottom = 'auto';
+    }
+  } else {
+    fpVideo.srcObject = null;
+    pararVivo();
+    if (pipVentana) { pipVentana.close(); pipVentana = null; }
+  }
+}
+
+function enviarDesdePanel(texto) {
+  texto = (texto || '').trim();
+  if (!texto || state.busy) return;
+  fpResult.innerHTML = '<p style="color:#9ca3af">Mirando tu pantalla…</p>';
+  input.value = texto;
+  enviar();
+}
+fpSendBtn.onclick = () => { enviarDesdePanel(fpInput.value); fpInput.value = ''; };
+fpInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); fpSendBtn.onclick(); }
+});
+floatPanel.querySelectorAll('[data-fp]').forEach(b => b.onclick = () => enviarDesdePanel(b.dataset.fp));
+fpStopBtn.onclick = () => detenerPantalla();
+fpMiniBtn.onclick = () => floatPanel.classList.toggle('mini');
+
+// Arrastrar el panel dentro de la página
+(() => {
+  let ini = null;
+  fpHeadEl.addEventListener('pointerdown', (e) => {
+    if (floatPanel.classList.contains('in-pip') || e.target.closest('button')) return;
+    const r = floatPanel.getBoundingClientRect();
+    ini = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    fpHeadEl.setPointerCapture(e.pointerId);
+  });
+  fpHeadEl.addEventListener('pointermove', (e) => {
+    if (!ini) return;
+    const x = Math.max(0, Math.min(innerWidth - 120, e.clientX - ini.dx));
+    const y = Math.max(0, Math.min(innerHeight - 50, e.clientY - ini.dy));
+    Object.assign(floatPanel.style, { left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto' });
+  });
+  fpHeadEl.addEventListener('pointerup', () => {
+    if (!ini) return;
+    ini = null;
+    const r = floatPanel.getBoundingClientRect();
+    localStorage.setItem('jlg-fp-pos', JSON.stringify({ x: r.left, y: r.top }));
+  });
+})();
+
+// Ventana flotante real (Picture-in-Picture de documento): queda encima de cualquier app
+fpPipBtn.onclick = async () => {
+  if (pipVentana) { pipVentana.close(); return; }
+  if (!('documentPictureInPicture' in window)) {
+    mostrarToast('Tu navegador no permite ventanas flotantes. Usa Chrome o Edge en el ordenador.', null, 5000);
+    return;
+  }
+  try {
+    pipVentana = await documentPictureInPicture.requestWindow({ width: 380, height: 600 });
+  } catch (e) {
+    mostrarToast('No se pudo abrir la ventana flotante.', null, 4000);
+    return;
+  }
+  [...document.styleSheets].forEach(ss => {
+    try {
+      const st = pipVentana.document.createElement('style');
+      st.textContent = [...ss.cssRules].map(r => r.cssText).join('\n');
+      pipVentana.document.head.appendChild(st);
+    } catch {
+      if (ss.href) {
+        const l = pipVentana.document.createElement('link');
+        l.rel = 'stylesheet'; l.href = ss.href;
+        pipVentana.document.head.appendChild(l);
+      }
+    }
+  });
+  pipVentana.document.title = 'JLG IA';
+  pipVentana.document.body.className = 'pip-body';
+  floatPanel.classList.add('in-pip');
+  pipVentana.document.body.append(floatPanel);
+  fpVideo.play().catch(() => {});
+  fpPipBtn.textContent = '⧉ Volver';
+  pipVentana.addEventListener('pagehide', () => {
+    floatPanel.classList.remove('in-pip');
+    document.body.append(floatPanel);
+    fpVideo.play().catch(() => {});
+    fpPipBtn.textContent = '⧉ Flotar';
+    pipVentana = null;
+  });
+};
+
+// «Similares en vivo»: cuando cambia lo que muestras, busca imágenes parecidas (máx. una cada 15 s)
+function huellaPantalla() {
+  if (!screenVideo || !screenVideo.videoWidth) return null;
+  const c = document.createElement('canvas');
+  c.width = 32; c.height = 18;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(screenVideo, 0, 0, 32, 18);
+  const d = ctx.getImageData(0, 0, 32, 18).data;
+  const g = new Float32Array(32 * 18);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3;
+  return g;
+}
+function pararVivo() {
+  clearInterval(vivoTimer); vivoTimer = null; vivoHuella = null;
+  fpVivoBtn.classList.remove('on');
+}
+fpVivoBtn.onclick = () => {
+  if (vivoTimer) return pararVivo();
+  fpVivoBtn.classList.add('on');
+  vivoHuella = null; vivoUltimo = 0;
+  vivoTimer = setInterval(() => {
+    const h = huellaPantalla();
+    if (!h) return;
+    let cambio = 255;
+    if (vivoHuella) {
+      let suma = 0;
+      for (let i = 0; i < h.length; i++) suma += Math.abs(h[i] - vivoHuella[i]);
+      cambio = suma / h.length;
+    }
+    if (cambio > 12 && !state.busy && Date.now() - vivoUltimo > 15000) {
+      vivoHuella = h; vivoUltimo = Date.now();
+      enviarDesdePanel('Busca imágenes similares a lo que se ve ahora en mi pantalla.');
+    }
+  }, 2500);
+};
+
+window.fpListo = true;
+
 $('#screenBtn').onclick = async () => { estaViendoPantalla() ? detenerPantalla() : await iniciarPantalla(); };
 $('#stopScreenBtn').onclick = detenerPantalla;
 
@@ -1116,17 +1592,18 @@ const FRASES = ['Pensando', 'Procesando localmente', 'Analizando contexto', 'Cas
 function burbujaModelo(texto) {
   const row = document.createElement('div');
   row.className = 'msg model';
-  row.innerHTML = `<div class="model-head"><span class="orb orb-xs"></span><b>JLG AI</b><span class="think-text"></span></div>
+  row.innerHTML = `<div class="model-head"><span class="orb orb-xs"></span><b>JLG IA</b><span class="think-text"></span></div>
     <div class="md"></div>
     <div class="msg-actions">
       <button class="act" data-act="copy" title="Copiar"><svg><use href="#i-copy"/></svg><span>Copiar</span></button>
       <button class="act" data-act="speak" title="Escuchar"><svg><use href="#i-volume"/></svg><span>Escuchar</span></button>
     </div>`;
   row._texto = texto || '';
+  state.ultimaFila = row;
   pintar(row, row._texto);
   const copy = row.querySelector('[data-act=copy]');
   copy.onclick = () => {
-    copiarTextoSeguro(row._texto);
+    copiarTextoSeguro(quitarMarcadores(row._texto));
     copy.querySelector('use').setAttribute('href', '#i-check'); copy.querySelector('span').textContent = 'Copiado';
     setTimeout(() => { copy.querySelector('use').setAttribute('href', '#i-copy'); copy.querySelector('span').textContent = 'Copiar'; }, 1500);
   };
@@ -1162,6 +1639,26 @@ function colorearDiff(codeEl) {
 function pintar(row, texto) {
   const md = row.querySelector('.md');
   md.innerHTML = renderMD(texto);
+  const planRec = leerMarcaPlan(texto);
+  if (planRec) md.appendChild(tarjetaPlanRecordatorios(planRec));
+  const fpRes = document.getElementById('fpResult') || window.pipFpResult;
+  if (row === state.ultimaFila && window.fpActivo && fpRes) {
+    fpRes.innerHTML = md.innerHTML;
+    fpRes.scrollTop = fpRes.scrollHeight;
+  }
+  md.querySelectorAll('blockquote').forEach(q => {
+    const txt = (q.innerText || '').trim();
+    if (!txt || txt.length > 600) return;
+    q.classList.add('copiable');
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'quote-copy'; b.textContent = 'Copiar';
+    b.onclick = () => {
+      copiarTextoSeguro(txt);
+      b.textContent = 'Copiado ✓';
+      setTimeout(() => b.textContent = 'Copiar', 1500);
+    };
+    q.appendChild(b);
+  });
   md.querySelectorAll('pre code').forEach(b => {
     const pre = b.parentElement;
     const rawCode = b.innerText;
@@ -1241,7 +1738,7 @@ async function leerEnVoz(texto, btn, alTerminar) {
   detenerVozActual();
   if (estabaSonando && !alTerminar) return;
 
-  const limpio = (texto || '')
+  const limpio = quitarMarcadores(texto || '')
     .replace(/```[\s\S]*?```/g, ' (bloque de código) ')
     .replace(/\[\[PATCH:[^\]]+\]\]/g, '')
     .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
@@ -1315,6 +1812,11 @@ const COMANDOS_SLASH = [
   { cmd: '/presentacion', desc: 'PowerPoint con gráficos reales', texto: 'Crea una presentación PowerPoint con gráficos sobre ' },
   { cmd: '/informe', desc: 'Informe PDF investigado con gráficos', texto: 'Crea un PDF detallado con datos y gráficos sobre ' },
   { cmd: '/excel', desc: 'Hoja de cálculo con fórmulas', texto: 'Crea un Excel con tablas, métricas y fórmulas sobre ' },
+  { cmd: '/plano', desc: 'Plano 2D para AutoCAD (.dxf)', texto: 'Haz un plano en AutoCAD de ' },
+  { cmd: '/plano3d', desc: 'Plano 3D para AutoCAD + visor 3D', texto: 'Haz un plano en 3D para AutoCAD de ' },
+  { cmd: '/powerbi', desc: 'Kit de dashboard Power BI (datos, DAX, guía)', texto: 'Crea un dashboard de Power BI sobre ' },
+  { cmd: '/estudio', desc: 'Plan de estudios por semanas', texto: 'Hazme un plan de estudios de ' },
+  { cmd: '/reunion', desc: 'Reunión en Meet, Teams o Zoom (+ .ics y aviso)', texto: 'Agenda una reunión por Meet ' },
   { cmd: '/web', desc: 'App web HTML/JS con vista previa', texto: 'Crea una página web moderna y responsiva en un solo archivo HTML sobre ' },
   { cmd: '/resumen', desc: 'Resumen ejecutivo estructurado', texto: 'Resume de forma clara y estructurada los puntos clave de:\n' },
   { cmd: '/debug', desc: 'Revisar y corregir código', texto: 'Analiza este código, detecta errores y entrega la versión optimizada:\n' },
@@ -1418,6 +1920,7 @@ async function enviar() {
   const texto = input.value.trim();
   if (state.busy || (!texto && !state.file)) return;
   $('#slashMenu').hidden = true;
+  window.gxSonido && window.gxSonido('enviar');
   if (reconociendo) detenerMic(true);
 
   if (handsFree && pideSalirManosLibres(texto)) {
@@ -1461,7 +1964,10 @@ async function enviar() {
   fd.append('modo', modo);
   fd.append('motor', $('#motorSelect').value);
   fd.append('personalidad', $('#personaSelect').value);
+  try { fd.append('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || ''); } catch {}
   fd.append('cupido_tono', state.cupidoTono || 'todos');
+  fd.append('cupido_plataforma', $('#cupidoPlataforma')?.value || 'auto');
+  if (apiState.motores[$('#motorSelect').value]) fd.append('modelo_api', apiModelSel.value || '');
 
   // Parámetros de Modo Local Offline (Ollama)
   fd.append('ollama_url', ollamaUrlInp.value.trim() || 'http://127.0.0.1:11434');
@@ -1533,6 +2039,7 @@ async function enviar() {
   } finally {
     terminarPensar(row);
     row._texto = acumulado || '⚠️ Sin respuesta.';
+    if (!fueAbortado) { autoActivarPlan(row._texto); window.gxSonido && window.gxSonido('respuesta'); }
     pintar(row, row._texto);
     modoOcupado(false);
     scrollAbajo();
@@ -1759,7 +2266,7 @@ async function iniciarGrabacion() {
       input.placeholder = 'Transcribiendo tu voz…';
       if (handsFree) actualizarEstadoManosLibres('Transcribiendo tu voz…');
       const r = await fetch('/api/transcribir', { method: 'POST', body: fd }).then(r => r.json()).catch(() => ({}));
-      input.placeholder = 'Escribe a JLG AI o usa / para comandos rápidos…';
+      input.placeholder = 'Escribe a JLG IA o usa / para comandos rápidos…';
       if (r.texto && r.texto.trim()) {
         input.value = (input.value ? input.value + ' ' : '') + r.texto.trim();
         input.dispatchEvent(new Event('input'));
@@ -1825,7 +2332,7 @@ $('#memoryForm').onsubmit = async (e) => {
   cargarMemoria();
 };
 $('#clearMemory').onclick = async () => {
-  if (!confirm('¿Borrar todo lo que JLG AI recuerda de ti?')) return;
+  if (!confirm('¿Borrar todo lo que JLG IA recuerda de ti?')) return;
   await api('/api/memoria', { method: 'DELETE' });
   cargarMemoria();
 };
@@ -1844,17 +2351,98 @@ const motorSel = $('#motorSelect');
 const personaSel = $('#personaSelect');
 const vozSel = $('#vozSelect');
 
+// ---------------------------------------------------------- APIs DeepSeek / Grok
+const apiState = { motores: {}, puedeEditar: false, cargado: false };
+const apiBar = $('#apiBar');
+const apiModelSel = $('#apiModelSelect');
+
+function apiMensaje(txt, tipo = '') {
+  const el = $('#apiMsg');
+  el.textContent = txt || '';
+  el.className = 'api-msg' + (tipo ? ' ' + tipo : '');
+}
+
+function llenarModelosApi(pid, lista) {
+  const info = apiState.motores[pid];
+  if (!info) return;
+  const guardado = localStorage.getItem('jlg-modelo-' + pid) || info.modelo;
+  const todos = [...new Set([info.modelo, ...(info.sugeridos || []), ...(lista || [])])].filter(Boolean);
+  apiModelSel.innerHTML = '';
+  todos.forEach(m => {
+    const o = document.createElement('option');
+    o.value = m; o.textContent = m + (m === info.modelo ? ' (por defecto)' : '');
+    apiModelSel.appendChild(o);
+  });
+  apiModelSel.value = todos.includes(guardado) ? guardado : info.modelo;
+}
+
+function pintarApiBar() {
+  const pid = motorSel.value;
+  const info = apiState.motores[pid];
+  apiBar.hidden = !info;
+  if (!info) return;
+  const dot = $('#apiDot');
+  dot.classList.toggle('ok', info.configurado);
+  dot.classList.toggle('warn', !info.configurado);
+  $('#apiStatusTxt').textContent = info.configurado
+    ? `${info.nombre} · clave ${info.clave}`
+    : `${info.nombre} · sin clave (responde Gemini)`;
+  $('#apiConsola').href = info.consola;
+  $('#apiDocs').href = info.docs;
+  llenarModelosApi(pid);
+  apiMensaje(info.configurado ? '' : `Añade ${info.variable} en api.env.`);
+}
+
+async function cargarMotoresApi() {
+  try {
+    const r = await fetch('/api/motores');
+    if (!r.ok) return;
+    const d = await r.json();
+    apiState.motores = d.motores || {};
+    apiState.puedeEditar = !!d.puede_editar;
+    apiState.cargado = true;
+    [...motorSel.options].forEach(o => {
+      const info = apiState.motores[o.value];
+      if (info) o.textContent = info.nombre.split(' ')[0] + (info.configurado ? '' : ' · sin clave');
+    });
+    pintarApiBar();
+  } catch {}
+}
+
+apiModelSel.onchange = () => localStorage.setItem('jlg-modelo-' + motorSel.value, apiModelSel.value);
+
+$('#apiTestBtn').onclick = async () => {
+  const pid = motorSel.value;
+  const btn = $('#apiTestBtn');
+  btn.disabled = true; apiMensaje('Probando…');
+  try {
+    const r = await fetch(`/api/motores/${pid}/probar`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelo: apiModelSel.value }),
+    });
+    const d = await r.json();
+    if (d.modelos && d.modelos.length) llenarModelosApi(pid, d.modelos);
+    if (d.ok) apiMensaje(`✓ ${d.modelo} responde en ${(d.ms / 1000).toFixed(1)} s · ${d.modelos.length} modelos` + (d.saldo ? ` · saldo ${d.saldo}` : ''), 'ok');
+    else apiMensaje('✗ ' + (d.error || 'No se pudo conectar.'), 'err');
+  } catch (e) {
+    apiMensaje('✗ No se pudo conectar con el servidor.', 'err');
+  } finally { btn.disabled = false; }
+};
+
 function actualizarUIMotor() {
   const m = motorSel.value;
   localStorage.setItem('jlg-motor', m);
   const esOff = (m === 'local');
   motorSel.classList.toggle('offline-on', esOff);
   offlineBar.hidden = !esOff;
+  if (apiState.cargado) pintarApiBar();
   if (esOff) {
     cargarModelosLocales();
     input.placeholder = 'Modo Offline activo · escribe a tu modelo local…';
+  } else if (personaSel.value === 'cupido') {
+    input.placeholder = '💘 Pega una captura de chat (Ctrl+V) o cuéntame qué pasó…';
   } else {
-    input.placeholder = 'Escribe a JLG AI o usa / para comandos rápidos…';
+    input.placeholder = 'Escribe a JLG IA o usa / para comandos rápidos…';
   }
 }
 
@@ -1870,8 +2458,10 @@ function actualizarUIPersona() {
   personaSel.classList.toggle('cupido-on', esCupido);
   const bar = $('#cupidoBar');
   if (bar) bar.hidden = !esCupido;
-  if (esCupido && motorSel.value !== 'local') {
-    input.placeholder = '💘 Pega una captura de chat (Ctrl+V) o cuéntame qué pasó…';
+  if (motorSel.value !== 'local') {
+    input.placeholder = esCupido
+      ? '💘 Pega una captura de chat (Ctrl+V) o cuéntame qué pasó…'
+      : 'Escribe a JLG IA o usa / para comandos rápidos…';
   }
 }
 document.querySelectorAll('.cupido-tone').forEach(btn => {
@@ -1882,8 +2472,13 @@ document.querySelectorAll('.cupido-tone').forEach(btn => {
   };
   btn.classList.toggle('active', btn.dataset.tono === state.cupidoTono);
 });
+const cupidoPlat = $('#cupidoPlataforma');
+cupidoPlat.value = localStorage.getItem('jlg-cupido-plataforma') || 'auto';
+cupidoPlat.onchange = () => localStorage.setItem('jlg-cupido-plataforma', cupidoPlat.value);
 document.querySelectorAll('.cupido-pill').forEach(btn => {
   btn.onclick = () => {
+    const tonoPill = btn.dataset.tonoPill;
+    if (tonoPill) document.querySelector(`.cupido-tone[data-tono="${tonoPill}"]`)?.click();
     input.value = btn.dataset.cupido;
     input.dispatchEvent(new Event('input'));
     input.focus();
@@ -1894,6 +2489,7 @@ actualizarUIPersona();
 
 vozSel.onchange = () => localStorage.setItem('jlg-voz', vozSel.value);
 actualizarUIMotor();
+cargarMotoresApi();
 
 // ---------------------------------------------------------- inicio
 cargarConversaciones();

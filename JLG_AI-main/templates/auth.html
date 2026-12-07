@@ -4,11 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#07070a">
-  <title>{{ 'Crear cuenta' if modo == 'registro' else 'Entrar' }} · JLG AI</title>
+  <title>{{ seo.titulo }}</title>
+{% include '_iconos.html' %}
+{% include '_seo.html' %}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+{% include '_gx_temprano.html' %}
 </head>
 <body class="auth-body">
   <div class="bg-grid"></div>
@@ -17,19 +20,20 @@
     <section class="auth-hero">
       <span class="orb"></span>
       <h2>Tu asistente personal,<br><span class="accent">que te recuerda.</span></h2>
-      <p>Habla, escribe o enséñale una imagen. JLG AI aprende de ti en cada conversación para ayudarte mejor.</p>
+      <p><strong>JLG IA</strong> es un asistente con inteligencia artificial en español. Habla, escribe o enséñale una imagen:
+        crea planos para AutoCAD, dashboards de Power BI, planes de estudio, reuniones y documentos, y aprende de ti en cada conversación.</p>
       <div class="auth-feats"><span>Voz</span><span>Memoria</span><span>Imágenes y PDF</span><span>Historial</span></div>
     </section>
 
     <section class="auth-side">
       <main class="auth-card">
-        <div class="brand"><span class="orb orb-sm"></span><span class="brand-name">JLG<em>AI</em></span></div>
+        <div class="brand"><span class="orb orb-sm"></span><span class="brand-name">JLG<em>IA</em></span></div>
         <h1>{{ 'Crea tu cuenta' if modo == 'registro' else 'Bienvenido de nuevo' }}</h1>
         <p class="sub">{{ 'Solo toma un momento.' if modo == 'registro' else 'Entra para seguir donde lo dejaste.' }}</p>
 
         {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
 
-        <form method="post" class="auth-form">
+        <form method="post" class="auth-form" action="{{ url_for('registro') if modo == 'registro' else url_for('login') }}">
           {% if modo == 'registro' %}
           <label>Nombre<input name="nombre" required maxlength="80" autocomplete="name" value="{{ request.form.nombre or '' }}" placeholder="¿Cómo te llamas?"></label>
           {% endif %}

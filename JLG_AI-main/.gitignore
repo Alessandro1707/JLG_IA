@@ -8,3 +8,5 @@ _original/
 .DS_Store
 .venv-unix/
 .database_url
+generated_files/
+generated_images/

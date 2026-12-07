@@ -1,0 +1,18 @@
+  <meta name="description" content="{{ seo.descripcion }}">
+  <meta name="keywords" content="JLG IA, JLG AI, JLG inteligencia artificial, asistente personal IA, chat IA gratis en español, IA con voz, planos AutoCAD con IA, Power BI con IA, plan de estudios IA">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="{{ seo.url }}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="JLG IA">
+  <meta property="og:title" content="{{ seo.titulo }}">
+  <meta property="og:description" content="{{ seo.descripcion }}">
+  <meta property="og:url" content="{{ seo.url }}">
+  <meta property="og:image" content="{{ seo.base }}{{ url_for('static', filename='icons/icon-512.png') }}">
+  <meta property="og:locale" content="es_ES">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="{{ seo.titulo }}">
+  <meta name="twitter:description" content="{{ seo.descripcion }}">
+  <meta name="twitter:image" content="{{ seo.base }}{{ url_for('static', filename='icons/icon-512.png') }}">
+  {% if seo.google %}<meta name="google-site-verification" content="{{ seo.google }}">{% endif %}
+  {% if seo.bing %}<meta name="msvalidate.01" content="{{ seo.bing }}">{% endif %}
+  <script type="application/ld+json">{{ seo.jsonld|safe }}</script>

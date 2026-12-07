@@ -33,3 +33,15 @@ En el servidor la función de abrir aplicaciones queda desactivada (no hay escri
 
 ## Variables (api.env)
 Mira `.env.example`: modelo, modelos de respaldo, tiempo de espera, registro abierto, búsqueda en Google.
+
+## DeepSeek y Grok
+En la barra de arriba elige el motor **DeepSeek** o **Grok**: aparece una barra con el estado de la API
+(clave configurada o no), el modelo, el botón **Probar API** (comprueba clave y saldo y lista los modelos)
+y los enlaces para conseguir la clave. La clave va en `api.env`;
+en Render ponla en *Environment* (`DEEPSEEK_API_KEY`, `XAI_API_KEY`). Sin clave o sin saldo, responde Gemini.
+Las capturas de pantalla siempre las lee Gemini, porque estos modelos no ven imágenes.
+
+## Modo Cupido
+Personalidad **💘 Cupido**: pega una captura del chat (Ctrl+V) o cuenta qué pasó. Elige el tono
+(los 5 o uno solo), la app donde hablas y atajos como Primer mensaje, Pedir cita, Rescate o ¿Le gusto?.
+Cada opción sale con su botón **Copiar**.
