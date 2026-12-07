@@ -145,6 +145,24 @@ def inyectar_seo():
         }
     }
 
+@app.get("/manifest.webmanifest")
+def manifiesto():
+    return jsonify({
+        "name": "JLG AI · Asistente Personal",
+        "short_name": "JLG AI",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#07070a",
+        "theme_color": "#07070a",
+        "icons": [
+            {
+                "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%2336e0b4'/></svg>",
+                "sizes": "192x192",
+                "type": "image/svg+xml",
+            }
+        ],
+    })
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if usuario_actual():
