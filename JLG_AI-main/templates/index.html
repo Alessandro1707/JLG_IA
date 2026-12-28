@@ -268,7 +268,7 @@
       user-select: none;
       color: #a7f3d0;
     }
-    .agent-check input { accent-color: #10b981; }
+    .agent-check input { accent-color: #10b981; width: auto !important; }
 
     /* Diffs visuales y botones Aplicar / Revertir */
     .diff-line-add { display: block; background: rgba(34, 197, 94, 0.18); color: #86efac; }
@@ -527,6 +527,76 @@
       }
     }
 
+    .cupido-fila { display: contents; }
+    .topbar { height: auto; min-height: 60px; }
+    .top-controls { min-width: 0; }
+    .mode { display: grid; grid-template-columns: 1fr 1fr; flex-shrink: 0; }
+
+    /* ---------- Teléfonos y tabletas ---------- */
+    @media (max-width: 820px), (max-width: 960px) and (max-height: 500px) {
+      .topbar { flex-wrap: wrap; gap: 8px; min-height: 0; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; }
+      .topbar-title { display: block; min-width: 0; }
+      .topbar .icon-btn { width: 40px; height: 40px; }
+      .topbar .mode button { padding: 7px 11px; }
+
+      /* Selectores y Cupido: filas que se deslizan con el dedo en vez de apilarse */
+      .top-controls, .cupido-fila {
+        display: flex; flex-wrap: nowrap; align-items: center; gap: 7px;
+        overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+      }
+      .top-controls::-webkit-scrollbar, .cupido-fila::-webkit-scrollbar { display: none; }
+      .top-controls { order: 1; flex: 0 0 calc(100% + 24px); margin: 0 -12px; padding: 0 12px; }
+      .top-select { flex: 1 0 auto; min-height: 36px; font-size: 0.82rem; }
+      #personaSelect { order: -2; }
+      #motorSelect { order: -1; }
+
+      .cupido-bar { flex-direction: column; flex-wrap: nowrap; align-items: stretch; padding: 8px 0; }
+      .cupido-fila { padding: 0 12px; }
+      .cupido-fila > * { flex: 0 0 auto; white-space: nowrap; }
+      .cupido-tone, .cupido-pill, .cupido-select { min-height: 36px; }
+      .cupido-bar > .cupido-sep, .cupido-hint { display: none; }
+
+      .api-bar, .offline-bar, .agent-bar { padding: 8px 12px; }
+      .api-bar .agent-input, .offline-bar .agent-input, .agent-bar .agent-input { flex: 1 1 130px; width: auto; min-width: 0 !important; }
+      .offline-pill { margin-left: 0; }
+
+      .dock-wrap { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+      .dock textarea { font-size: 16px; max-height: 32vh; } /* 16px evita el zoom automático en iPhone */
+      .dock .icon-btn { width: 40px; height: 40px; }
+      .send-btn { width: 42px; height: 42px; }
+      .slash-menu { left: 12px; right: 12px; max-height: 45vh; overflow-y: auto; }
+      .slash-item { flex-shrink: 0; }
+      .float-panel { max-width: calc(100vw - 24px); right: 12px; }
+      .msg.model .md, .msg.user .bubble { overflow-wrap: anywhere; }
+      .msg-img { max-width: 100%; }
+    }
+    @media (max-width: 480px) {
+      .welcome { margin: 2vh auto 20px; }
+      .welcome .orb-xl { --s: 64px; margin-bottom: 16px; }
+      .welcome h1 { font-size: clamp(24px, 7.6vw, 32px); }
+      .welcome-sub { font-size: 15px; }
+      .cards { margin-top: 20px; }
+    }
+    /* Teléfono en horizontal: poca altura */
+    @media (max-height: 500px) {
+      .topbar { min-height: 0; padding-top: 5px; padding-bottom: 5px; }
+      .welcome { margin: 8px auto 16px; }
+      .welcome .orb-xl { display: none; }
+      .welcome h1 { font-size: 24px; }
+      .cards { grid-template-columns: repeat(2, 1fr); margin-top: 14px; }
+      .dock { padding: 6px 10px 6px 14px; }
+      .dock textarea { padding-bottom: 2px; }
+      .hint { display: none; }
+    }
+    @media (max-width: 960px) and (max-height: 500px) {
+      .topbar { flex-wrap: nowrap; }
+      .topbar-title { display: none; }
+      .top-controls { order: 0; flex: 1 1 0; margin: 0; padding: 0; }
+      .cupido-bar { flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 5px 0; }
+      .cupido-fila { flex: 0 0 auto; overflow: visible; }
+      .cupido-fila + .cupido-sep + .cupido-fila { padding-left: 0; }
+    }
+
     @keyframes pulseBadge {
       0%, 100% { opacity: 1; transform: scale(1); }
       50% { opacity: 0.45; transform: scale(0.85); }
@@ -627,14 +697,15 @@
           <option value="es-PE-AlexNeural">Voz: Alex (PE)</option>
           <option value="browser">Voz: Navegador</option>
         </select>
-        <div class="mode" id="mode" title="Rápido: responde en 1-2 s · Avanzado: más profundo, puede tardar">
-          <button data-m="rapido">Rápido</button><button data-m="avanzado">Avanzado</button><span class="mode-pill"></span>
-        </div>
+      </div>
+      <div class="mode" id="mode" title="Rápido: responde en 1-2 s · Avanzado: más profundo, puede tardar">
+        <button data-m="rapido">Rápido</button><button data-m="avanzado">Avanzado</button><span class="mode-pill"></span>
       </div>
     </header>
 
     <!-- Barra del Modo Cupido (Wingman IA) -->
     <div class="cupido-bar" id="cupidoBar" hidden>
+      <div class="cupido-fila">
       <span>💘 <b>Cupido</b> · Tono:</span>
       <button type="button" class="cupido-tone active" data-tono="todos">✨ Los 5</button>
       <button type="button" class="cupido-tone" data-tono="gracioso">😂 Gracioso</button>
@@ -642,7 +713,9 @@
       <button type="button" class="cupido-tone" data-tono="provocativo">🔥 Provocativo</button>
       <button type="button" class="cupido-tone" data-tono="enamorador">🥰 Enamorador</button>
       <button type="button" class="cupido-tone" data-tono="salvada_epica">🛡️ Salvada épica</button>
+      </div>
       <span class="cupido-sep"></span>
+      <div class="cupido-fila">
       <select class="cupido-select" id="cupidoPlataforma" title="Dónde estás hablando">
         <option value="auto">📱 Cualquier app</option>
         <option value="whatsapp">WhatsApp</option>
@@ -656,6 +729,7 @@
       <button type="button" class="cupido-pill" data-tono-pill="coqueto" data-cupido="La conversación va bien, ayúdame a proponerle una cita sin que suene forzado. Contexto: ">📅 Pedir cita</button>
       <button type="button" class="cupido-pill" data-tono-pill="salvada_epica" data-cupido="Me dejó en visto o la cagué con esto, rescátame el chat: ">🆘 Rescate</button>
       <button type="button" class="cupido-pill" data-cupido="Analiza esta conversación: ¿le intereso? Dame el nivel de interés y qué debería responder. ">🔍 ¿Le gusto?</button>
+      </div>
       <span class="cupido-hint">Pega una captura con Ctrl+V</span>
     </div>
 
@@ -1316,7 +1390,7 @@ function nuevaConversacion() {
 $('#newChat').onclick = nuevaConversacion;
 $('#toggleSidebar').onclick = () => $('#app').classList.add('collapsed');
 $('#openSidebar').onclick = () => {
-  if (matchMedia('(max-width: 820px)').matches) $('#app').classList.add('mobile-open');
+  if (matchMedia('(max-width: 820px), (max-width: 960px) and (max-height: 500px)').matches) $('#app').classList.add('mobile-open');
   else $('#app').classList.remove('collapsed');
 };
 $('#scrim').onclick = cerrarSidebarMovil;
@@ -2266,7 +2340,7 @@ async function iniciarGrabacion() {
       input.placeholder = 'Transcribiendo tu voz…';
       if (handsFree) actualizarEstadoManosLibres('Transcribiendo tu voz…');
       const r = await fetch('/api/transcribir', { method: 'POST', body: fd }).then(r => r.json()).catch(() => ({}));
-      input.placeholder = 'Escribe a JLG IA o usa / para comandos rápidos…';
+      ponerPlaceholder();
       if (r.texto && r.texto.trim()) {
         input.value = (input.value ? input.value + ' ' : '') + r.texto.trim();
         input.dispatchEvent(new Event('input'));
@@ -2429,6 +2503,19 @@ $('#apiTestBtn').onclick = async () => {
   } finally { btn.disabled = false; }
 };
 
+const pantallaEstrecha = matchMedia('(max-width: 820px), (max-width: 960px) and (max-height: 500px)');
+function ponerPlaceholder() {
+  const corto = pantallaEstrecha.matches;
+  if (motorSel.value === 'local') {
+    input.placeholder = corto ? 'Escribe a tu modelo local…' : 'Modo Offline activo · escribe a tu modelo local…';
+  } else if (personaSel.value === 'cupido') {
+    input.placeholder = corto ? '💘 Captura o cuéntame…' : '💘 Pega una captura de chat (Ctrl+V) o cuéntame qué pasó…';
+  } else {
+    input.placeholder = corto ? 'Escribe a JLG IA…' : 'Escribe a JLG IA o usa / para comandos rápidos…';
+  }
+}
+pantallaEstrecha.addEventListener('change', ponerPlaceholder);
+
 function actualizarUIMotor() {
   const m = motorSel.value;
   localStorage.setItem('jlg-motor', m);
@@ -2436,14 +2523,8 @@ function actualizarUIMotor() {
   motorSel.classList.toggle('offline-on', esOff);
   offlineBar.hidden = !esOff;
   if (apiState.cargado) pintarApiBar();
-  if (esOff) {
-    cargarModelosLocales();
-    input.placeholder = 'Modo Offline activo · escribe a tu modelo local…';
-  } else if (personaSel.value === 'cupido') {
-    input.placeholder = '💘 Pega una captura de chat (Ctrl+V) o cuéntame qué pasó…';
-  } else {
-    input.placeholder = 'Escribe a JLG IA o usa / para comandos rápidos…';
-  }
+  if (esOff) cargarModelosLocales();
+  ponerPlaceholder();
 }
 
 motorSel.value = localStorage.getItem('jlg-motor') || 'gemini';
@@ -2458,11 +2539,7 @@ function actualizarUIPersona() {
   personaSel.classList.toggle('cupido-on', esCupido);
   const bar = $('#cupidoBar');
   if (bar) bar.hidden = !esCupido;
-  if (motorSel.value !== 'local') {
-    input.placeholder = esCupido
-      ? '💘 Pega una captura de chat (Ctrl+V) o cuéntame qué pasó…'
-      : 'Escribe a JLG IA o usa / para comandos rápidos…';
-  }
+  ponerPlaceholder();
 }
 document.querySelectorAll('.cupido-tone').forEach(btn => {
   btn.onclick = () => {
