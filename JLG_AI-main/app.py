@@ -2759,16 +2759,18 @@ def chat():
     )
 
     es_agente = (agente_modo in ("local", "github")) and not es_offline
-    respuesta_app, url_abrir = (None, None) if es_agente else intentar_abrir_app(u, texto)
     por_voz = request.form.get("voz") == "1"
     control_local = en_esta_pc(u)
+    # A media orden (dictando un mensaje o esperando el «sí»), lo que diga es la respuesta y no otra petición
+    a_medias = control_local and (control_pc.en_dialogo(u.id) or control_pc.hay_pendiente(u.id))
+    respuesta_app, url_abrir = (None, None) if es_agente or a_medias else intentar_abrir_app(u, texto)
     if url_abrir and control_local:
         # La ventana del asistente bloquea las pestañas que nadie pulsó: la abre Windows
         os.startfile(url_abrir)
         url_abrir = None
-    respuesta_rec, payload_rec = (None, None) if (es_agente or respuesta_app) else detectar_recordatorio(texto)
-    tipo_archivo, tema_archivo = (None, None) if (es_offline or es_agente or respuesta_app or respuesta_rec or archivo) else detectar_solicitud_archivo(texto)
-    prompt_imagen = None if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or archivo) else detectar_solicitud_imagen(texto)
+    respuesta_rec, payload_rec = (None, None) if (es_agente or respuesta_app or a_medias) else detectar_recordatorio(texto)
+    tipo_archivo, tema_archivo = (None, None) if (es_offline or es_agente or respuesta_app or respuesta_rec or archivo or a_medias) else detectar_solicitud_archivo(texto)
+    prompt_imagen = None if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or archivo or a_medias) else detectar_solicitud_imagen(texto)
     urls_leer = [] if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen) else extraer_urls_mensaje(texto)
 
     puede_controlar = control_local and texto and not (

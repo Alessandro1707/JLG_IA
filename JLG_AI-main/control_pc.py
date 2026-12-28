@@ -437,6 +437,7 @@ def captura():
 # preparar_*() no toca nada: devuelve (lo que se va a hacer, función que lo hace). La función queda
 # guardada con los datos ya resueltos y solo la ejecuta un «sí» de la persona. La IA no puede darlo.
 SEGUNDOS_PARA_CONFIRMAR = 45
+_dialogos = {}  # uid -> mensaje o contacto a medias, mientras se preguntan los datos que faltan
 _pendientes = {}  # uid -> (vence, [(descripción, función)])
 _apagado = {"n": 0, "que": None}
 CONTACTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contactos_asistente.json")
@@ -447,6 +448,7 @@ _NO = re.compile(r"(no|no no|no gracias|mejor no|no lo hagas|cancela|cancelar|ca
 
 def olvidar(uid):
     _pendientes.pop(uid, None)
+    _dialogos.pop(uid, None)
 
 
 def hay_pendiente(uid):
@@ -480,7 +482,7 @@ def confirmar(uid):
 
 
 def cancelar(uid):
-    habia = hay_pendiente(uid)
+    habia = hay_pendiente(uid) or bool(_dialogo(uid))
     olvidar(uid)
     if _apagado["que"]:
         que, _apagado["que"] = _apagado["que"], None
@@ -671,45 +673,126 @@ def _telefono(numero):
     return n if 10 <= len(n) <= 15 else None
 
 
-def preparar_contacto(uid, a):
-    nombre, numero = str(a.get("nombre") or "").strip()[:40], _telefono(a.get("numero"))
-    if not _norm(nombre) or not numero:
-        return "⚠️ No entendí el contacto. Di, por ejemplo: «guarda el número de mamá», y luego las cifras."
+def guardar_contacto(nombre, numero):
+    c = _contactos()
+    c[_clave_contacto(nombre)] = {"nombre": nombre, "numero": numero}
+    with open(CONTACTOS, "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
 
-    def hacer():
-        c = _contactos()
-        c[_norm(nombre)] = {"nombre": nombre, "numero": numero}
-        with open(CONTACTOS, "w", encoding="utf-8") as f:
-            json.dump(c, f, ensure_ascii=False, indent=1)
-        return f"📇 Guardé el número de **{nombre}**."
-    return f"guardar a **{nombre}** con el número {' '.join(numero[-9:])}", hacer
+
+def _clave_contacto(nombre):
+    return re.sub(r"^(mi|a|al|la|el|para)\s+", "", re.sub(r"^(a|para)\s+", "", _norm(nombre)))
+
+
+_DIGITOS = {"cero": "0", "uno": "1", "dos": "2", "tres": "3", "cuatro": "4", "cinco": "5",
+            "seis": "6", "siete": "7", "ocho": "8", "nueve": "9"}
+
+
+def _cifras_dictadas(texto):
+    return re.sub(r"\D", "", " ".join(_DIGITOS.get(p, p) for p in _norm(texto).split()))
+
+
+def _dialogo(uid):
+    d = _dialogos.get(uid)
+    if d and d["vence"] < time.time():
+        _dialogos.pop(uid, None)
+        d = None
+    return d
+
+
+def en_dialogo(uid):
+    return bool(_dialogo(uid))
+
+
+def espera_numero(uid):
+    d = _dialogo(uid)
+    return bool(d and d["falta"] == "numero")
+
+
+def _seguir(uid, d):
+    """Pregunta lo que falte o, si ya está todo, deja la acción lista para el «sí»."""
+    if d["para"] and not d["numero"]:
+        conocido = _contactos().get(_clave_contacto(d["para"]))
+        if conocido and not d["contacto"]:
+            d["para"], d["numero"], d["nuevo"] = conocido["nombre"], conocido["numero"], False
+    d["falta"] = ("para" if not d["para"] else "numero" if not d["numero"] else
+                  "texto" if not d["contacto"] and not d["texto"] else None)
+    if d["falta"]:
+        d["vence"] = time.time() + 90
+        _dialogos[uid] = d
+        if d["falta"] == "para":
+            return "👤 ¿Cómo se llama el contacto?" if d["contacto"] else "💬 ¿A quién se lo mando?"
+        if d["falta"] == "numero":
+            return f"📇 No tengo el número de **{d['para']}**. Puedes decirlo por partes. ¿Cuál es?"
+        return f"💬 ¿Qué le digo a **{d['para']}**?"
+    _dialogos.pop(uid, None)
+    if d["contacto"]:
+        def hacer():
+            guardar_contacto(d["para"], d["numero"])
+            return f"📇 Guardé el número de **{d['para']}**."
+        return f"guardar a **{d['para']}** con el número {' '.join(d['numero'][-9:])}", hacer
+    return _envio(d)
+
+
+def responder_dialogo(uid, a):
+    d, dato = _dialogo(uid), str(a.get("dato") or "").strip()
+    if not d:
+        return "⚠️ Se me pasó el tiempo. Pídemelo otra vez."
+    if d["falta"] == "numero":
+        d["cifras"] += _cifras_dictadas(dato)
+        d["vence"] = time.time() + 90
+        c = d["cifras"]
+        prefijo = 2 if c.startswith("51") else 0
+        if not c:
+            return "📇 No oí ninguna cifra. ¿Me dices el número?"
+        if len(c) < 9 + prefijo:
+            return f"📇 Llevo {' '.join(c)}. ¿Qué sigue?"
+        if not _telefono(c):
+            d["cifras"] = ""
+            return f"📇 Me salió {' '.join(c)}, y no parece un número válido. Empecemos de nuevo: ¿cuál es?"
+        d["numero"] = _telefono(c)
+    elif d["falta"] == "para":
+        d["para"] = re.sub(r"^(?:a|para|se llama|es)\s+", "", dato, flags=re.I).strip(" .,;¿?¡!")[:40]
+    else:
+        d["texto"] = re.sub(r"^(?:dile|que diga|ponle)\s+(?:que\s+)?", "", dato, flags=re.I)[:1500]
+    r = _seguir(uid, d)
+    return r
+
+
+def _nuevo_dialogo(uid, para, texto, numero, contacto):
+    return _seguir(uid, {"para": str(para or "").strip(" .,;")[:40], "texto": str(texto or "").strip()[:1500],
+                         "numero": _telefono(numero), "cifras": "", "contacto": contacto, "nuevo": True, "falta": None,
+                         "vence": 0})
+
+
+def preparar_contacto(uid, a):
+    return _nuevo_dialogo(uid, a.get("nombre"), "", a.get("numero"), True)
 
 
 def preparar_mensaje(uid, a):
+    return _nuevo_dialogo(uid, a.get("para"), a.get("texto"), None, False)
+
+
+def _envio(d):
     from urllib.parse import quote
-    quien, texto = str(a.get("para") or "").strip()[:60], str(a.get("texto") or "").strip()[:1500]
-    if not texto:
-        return "⚠️ No entendí qué mensaje quieres mandar."
-    clave = re.sub(r"^(mi|a|al|la|el)\s+", "", _norm(quien))
-    contacto = _contactos().get(clave)
-    if not contacto:
-        return (f"📇 No tengo el número de **{quien or 'esa persona'}**. "
-                f"Dime «guarda el número de {quien or 'mamá'}» y las cifras, y luego repite el mensaje.")
+    nombre, numero, texto = d["para"], d["numero"], d["texto"]
 
     def hacer():
+        if d["nuevo"]:
+            guardar_contacto(nombre, numero)
         if not buscar_programa("WhatsApp", 0.99):
             return "⚠️ No encontré WhatsApp instalado en esta laptop."
-        os.startfile(f"whatsapp://send?phone={contacto['numero']}&text={quote(texto)}")
+        os.startfile(f"whatsapp://send?phone={numero}&text={quote(texto)}")
         fin = time.time() + 20
         while time.time() < fin and not _titulo(user32.GetForegroundWindow()).startswith("WhatsApp"):
             time.sleep(0.3)
         time.sleep(5)  # el chat tarda en cargar el texto
-        h = user32.GetForegroundWindow()
-        if not _titulo(h).startswith("WhatsApp"):
+        if not _titulo(user32.GetForegroundWindow()).startswith("WhatsApp"):
             return "⚠️ Dejé el mensaje escrito en WhatsApp, pero no lo envié porque la ventana no quedó delante."
         _enviar([_tecla(0x0D), _tecla(0x0D, soltar=True)])
-        return f"💬 Mandé el mensaje a **{contacto['nombre']}**. Míralo en WhatsApp por si acaso."
-    return f"enviar por WhatsApp a **{contacto['nombre']}**, número terminado en {' '.join(contacto['numero'][-3:])}: «{texto}»", hacer
+        return f"💬 Mandé el mensaje a **{nombre}**. Míralo en WhatsApp por si acaso."
+    cual = f"al número {' '.join(numero[-9:])}" if d["nuevo"] else f"número terminado en {' '.join(numero[-3:])}"
+    return f"enviar por WhatsApp a **{nombre}**, {cual}: «{texto}»", hacer
 
 
 def borrador_correo(uid, a):
@@ -722,7 +805,7 @@ def borrador_correo(uid, a):
 
 CONFIRMABLES = {
     "borrar": preparar_borrar, "mover": preparar_mover, "renombrar": preparar_renombrar, "cerrar": preparar_cerrar,
-    "apagar": preparar_apagar, "guardar_contacto": preparar_contacto, "mensaje": preparar_mensaje,
+    "apagar": preparar_apagar, "dato": responder_dialogo, "guardar_contacto": preparar_contacto, "mensaje": preparar_mensaje,
 }
 
 
@@ -766,8 +849,8 @@ Acciones (usa solo estas, en el orden en que las pide):
 - {"accion":"cerrar","nombre":"..."}  cerrar un programa o ventana. nombre vacío = la ventana actual; «todo» = todas
 - {"accion":"apagar","que":"apagar|reiniciar|suspender","minutos":null}
 - {"accion":"bloquear"}  bloquear la sesión
-- {"accion":"mensaje","para":"mamá","texto":"..."}  mensaje de WhatsApp. texto escrito como lo diría el usuario en primera persona: «dile que llego tarde» → «Llego tarde»
-- {"accion":"guardar_contacto","nombre":"mamá","numero":"9..."}  guardar un teléfono
+- {"accion":"mensaje","para":"mamá","texto":"..."}  mensaje de WhatsApp. texto escrito como lo diría el usuario en primera persona: «dile que llego tarde» → «Llego tarde». Si no dice a quién o qué, deja ese campo vacío
+- {"accion":"guardar_contacto","nombre":"mamá","numero":"9..."}  guardar un teléfono. Deja vacío lo que no diga
 - {"accion":"correo","para":"","asunto":"...","texto":"..."}  redactar un correo
 - {"accion":"no_permitido"}  instalar, desinstalar, formatear, pagar, contraseñas, antivirus, ajustes de seguridad, vaciar la papelera
 Pide UN archivo cada vez; si quiere borrar o mover muchos a la vez, usa buscar_archivo para que elija.
@@ -820,6 +903,10 @@ def _orden_simple(t):
         n = None if not m.group(2) else int(m.group(2)) if m.group(2).isdigit() else _CIFRAS.get(m.group(2))
         if not m.group(2) or n:
             return {"accion": "apagar", "que": m.group(1) + "r", "minutos": n}
+    m = re.fullmatch(r"(?:puedes\s+|podrias\s+|quiero\s+)?(?:manda|envia|escribe)(?:r|me)?\s+(?:un\s+)?(?:mensaje|whatsapp|wasap)"
+                     r"(?:\s+(?:a|por|en|de)\s+(?:whatsapp|wasap))?(?:\s+a\s+((?:(?! (?:que|diciendo|y) ).){2,30}))?", t)
+    if m:
+        return {"accion": "mensaje", "para": m.group(1) or "", "texto": ""}
     if re.fullmatch(rf"bloquear?\s+{equipo}", t):
         return {"accion": "bloquear"}
     if re.fullmatch(r"cancela(?:r|lo)?(?:\s+(?:el|la|eso|lo)(?:\s+(?:apagado|reinicio|orden))?)?", t):
@@ -858,6 +945,8 @@ def interpretar(uid, texto, pedir_json=None):
             return [{"accion": "confirmar"}]
         if _NO.fullmatch(t):
             return [{"accion": "cancelar"}]
+    if texto.strip() and _dialogo(uid):  # con el texto entero: «Hola» también puede ser el mensaje
+        return [{"accion": "cancelar"}] if _NO.fullmatch(_norm(texto)) and t != "espera" else [{"accion": "dato", "dato": texto.strip()}]
     t = re.sub(r"\s+por favor$", "", t)
     if not t or len(t) > 1500 or not _PISTAS.search(t):
         return []
@@ -880,13 +969,15 @@ def interpretar(uid, texto, pedir_json=None):
     if datos is None and re.match(r"(abr|pon|sub|baj|minimi|maximi|escrib|muestra|trae|cierra|borra|apaga|manda|envia)", t):
         return [{"accion": "sin_respuesta"}]
     acciones = datos.get("acciones") if isinstance(datos, dict) else None
-    return [a for a in acciones or [] if isinstance(a, dict) and (a.get("accion") in ACCIONES or a.get("accion") in CONFIRMABLES)][:5]
+    return [a for a in acciones or [] if isinstance(a, dict) and a.get("accion") != "dato"
+            and (a.get("accion") in ACCIONES or a.get("accion") in CONFIRMABLES)][:5]
 
 
 def ejecutar(uid, acciones):
     if acciones and acciones[0]["accion"] in RESPUESTAS:
         return RESPUESTAS[acciones[0]["accion"]](uid, acciones[0])
-    olvidar(uid)  # pedir otra cosa anula lo que estuviera esperando el «sí»
+    if not acciones or acciones[0]["accion"] != "dato":
+        olvidar(uid)  # pedir otra cosa anula lo que estuviera esperando el «sí»
     respuestas, tareas = [], []
     for a in acciones:
         try:

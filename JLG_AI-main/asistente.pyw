@@ -66,11 +66,12 @@ class Oido:
         self.previo = deque(maxlen=5)
         self.rec = None
         self.orden = None
+        self.pausa = 11  # bloques de silencio que dan por terminada la orden (1,1 s)
         self.pedido = None  # segundos de espera si alguien pide escuchar sin la frase
         self.candado = threading.Lock()
 
-    def escuchar(self, espera=6.0):
-        self.pedido = espera
+    def escuchar(self, espera=6.0, pausa=11):
+        self.pausa, self.pedido = pausa, espera
 
     @staticmethod
     def _rms(pcm):
@@ -128,6 +129,7 @@ class Oido:
         fin = self._fin_clave(palabras)
         if fin is not None:
             self.al_activar()
+            self.pausa = 11
             self._empezar_orden(self.oido[int(fin * HZ) * 2:], 6.0)
         elif self.quieto > 12 or len(self.oido) > HZ * 2 * 40:
             self.rec = None
@@ -154,7 +156,7 @@ class Oido:
         if not hablo and o["silencio"] == 7 and not o["aviso"]:
             o["aviso"] = True
             self.al_estado("te_escucho")
-        if (hablo and o["silencio"] >= 11) or o["bloques"] >= 150:
+        if (hablo and o["silencio"] >= self.pausa) or o["bloques"] >= 150 + self.pausa * 5:
             self.orden = None
             self.al_estado("pensando")
             self.al_oir(bytes(o["pcm"]))
@@ -326,12 +328,14 @@ class Cerebro:
         # Las órdenes simples que se oyeron con claridad no salen de esta PC
         confianza = [p["conf"] for p in r["result"]]
         numerado = cifras(local)
-        espera_si = self.pc.hay_pendiente(self.uid)
+        espera_si, dictando = self.pc.hay_pendiente(self.uid), self.pc.espera_numero(self.uid)
         if espera_si:
             respuesta = self._si_o_no(pcm, local)
             if respuesta:
                 return respuesta
         dudoso = espera_si and self.pc.es_si(local)
+        # «novecientos treinta y tres» lo convierte mejor Gemini
+        dudoso = dudoso or (dictando and re.search(r"\w+cientos|\bciento\b|\bmil\b", local) is not None)
         if min(confianza) >= 0.75 and not dudoso and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
             return numerado
         if min(confianza) >= 0.85 and not dudoso:  # se oyó con claridad: no hace falta subir el audio
@@ -351,7 +355,10 @@ class Cerebro:
                 t.GenerateContentConfig(temperature=0, http_options=t.HttpOptions(timeout=12000)),
                 primero=self.s.MODELO_MEMORIA)
             x = (x.text or "").strip()
-            return "" if normal(x) == "nada" else cifras(x)
+            # Con un ruido, a veces devuelve «00:00» o parecido
+            if normal(x) == "nada" or (not dictando and not re.search(r"[a-záéíóúñ]", x.lower())):
+                return ""
+            return cifras(x)
         except Exception as e:
             print(f"Transcripción local por fallo de red: {str(e)[:100]}")
             return "" if dudoso else numerado  # un «sí» poco claro no autoriza nada
@@ -443,7 +450,10 @@ class Asistente:
         # Si termina preguntando, se puede contestar sin repetir «Oye JLG»
         if seguido and not self.silenciado and re.search(r"(\?|dime cu[aá]l[^.\n]*[.»]*)\s*$", para_leer(texto), re.I):
             time.sleep(0.25)
-            self.oido.escuchar(6)
+            if self.cerebro.pc.espera_numero(self.cerebro.uid):
+                self.oido.escuchar(12, 25)  # al dictar un número se hacen pausas
+            else:
+                self.oido.escuchar(8 if self.cerebro.pc.en_dialogo(self.cerebro.uid) else 6, 13)
 
     def atender(self, pcm):
         texto = self.cerebro.transcribir(pcm)
@@ -566,6 +576,16 @@ class Asistente:
                 arrastre["movido"] = True
                 raiz.geometry(f"+{e.x_root - arrastre['x']}+{e.y_root - arrastre['y']}")
 
+        def nuevo_contacto():
+            from tkinter import messagebox, simpledialog
+            nombre = simpledialog.askstring("JLG IA", "Nombre (por ejemplo, mamá):", parent=raiz)
+            numero = simpledialog.askstring("JLG IA", f"Número de {nombre}:", parent=raiz) if nombre else None
+            if numero:
+                valido = self.cerebro.pc._telefono(numero)
+                if valido:
+                    self.cerebro.pc.guardar_contacto(nombre.strip()[:40], valido)
+                messagebox.showinfo("JLG IA", f"Guardé a {nombre}." if valido else "Ese número no es válido.", parent=raiz)
+
         def menu(e):
             m = tk.Menu(raiz, tearoff=0)
             if self.ultimo:
@@ -573,6 +593,8 @@ class Asistente:
                 m.add_separator()
             m.add_command(label="Activar micrófono" if self.silenciado else "Silenciar micrófono",
                           command=lambda: self.silenciar(not self.silenciado))
+            if self.cerebro:
+                m.add_command(label="Añadir contacto de WhatsApp…", command=nuevo_contacto)
             m.add_command(label="Cerrar JLG IA", command=lambda: os._exit(0))
             m.tk_popup(e.x_root, e.y_root)
 
