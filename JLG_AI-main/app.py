@@ -400,11 +400,30 @@ REGLAS_TONO_CUPIDO = {
     ),
 }
 
-def instrucciones_sistema(u, personalidad="default", cupido_tono="todos"):
+FORMATO_CUPIDO = (
+    "\n\nFORMATO: escribe cada mensaje listo para enviar en su propia cita de Markdown (línea que empieza por \"> \"), "
+    "con la etiqueta del tono o cualquier comentario fuera de la cita, en una línea aparte, y una línea en blanco entre opciones. "
+    "Dentro de la cita va solo el texto a enviar, sin comillas ni negritas. No uses citas para nada más.\n"
+    "Si el usuario pide analizar la conversación o saber si le gusta a alguien, empieza por el nivel de interés (0 a 10) "
+    "con las señales que lo justifican y después da las respuestas sugeridas. "
+    "Si falta contexto, no inventes datos de la otra persona."
+)
+
+PLATAFORMAS_CUPIDO = {
+    "whatsapp": "WhatsApp: mensajes cortos y cercanos, como entre personas que ya se conocen.",
+    "instagram": "Instagram: mensajes breves y espontáneos, apoyados en su historia o publicación si la hay.",
+    "tinder": "Tinder: mensajes cortos y originales que se apoyen en su perfil y den pie a responder.",
+    "bumble": "Bumble / Hinge: mensajes con curiosidad genuina que se apoyen en su perfil o en sus respuestas.",
+}
+
+def instrucciones_sistema(u, personalidad="default", cupido_tono="todos", cupido_plataforma="auto"):
     recuerdos = Recuerdo.query.filter_by(usuario_id=u.id).order_by(Recuerdo.id).all()
     extra_estilo = ESTILOS_PERSONALIDAD.get(personalidad, "")
     if personalidad == "cupido":
-        estilo += REGLAS_TONO_CUPIDO.get(cupido_tono, REGLAS_TONO_CUPIDO["todos"])
+        extra_estilo += REGLAS_TONO_CUPIDO.get(cupido_tono, REGLAS_TONO_CUPIDO["todos"])
+        extra_estilo += FORMATO_CUPIDO
+        if cupido_plataforma in PLATAFORMAS_CUPIDO:
+            extra_estilo += f"\n\nLa conversación es en {PLATAFORMAS_CUPIDO[cupido_plataforma]}"
     texto = (
         f"Eres JLG AI, un asistente personal útil, claro y cercano. Hablas con {u.nombre}. "
         "Responde en el idioma del usuario (normalmente español), usa Markdown cuando ayude "
@@ -2356,6 +2375,7 @@ def chat():
     motor = (request.form.get("motor") or "gemini").strip().lower()
     personalidad = (request.form.get("personalidad") or "default").strip().lower()
     cupido_tono = (request.form.get("cupido_tono") or "todos").strip().lower()
+    cupido_plataforma = (request.form.get("cupido_plataforma") or "auto").strip().lower()
     es_offline = (motor == "local")
 
     # Parámetros del modo Local Offline (Ollama)
@@ -2417,7 +2437,7 @@ def chat():
     db.session.commit()
     conv_id, uid = conv.id, u.id
 
-    sys_prompt = instrucciones_sistema(u, personalidad, cupido_tono)
+    sys_prompt = instrucciones_sistema(u, personalidad, cupido_tono, cupido_plataforma)
     config = types.GenerateContentConfig(
         system_instruction=sys_prompt,
         tools=[types.Tool(google_search=types.GoogleSearch())] if BUSQUEDA_GOOGLE else None,
