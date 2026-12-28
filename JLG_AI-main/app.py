@@ -57,6 +57,7 @@ try:
 except ImportError:
     edge_tts = None
 
+import control_pc
 from database import (Conversacion, Mensaje, Recuerdo, Usuario, ahora, db,
                       importar_historial_antiguo, init_db)
 
@@ -71,7 +72,7 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 MODELO = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")          # modo Rápido
 MODELO_PRO = os.getenv("GEMINI_MODEL_PRO", "gemini-3.8-flash")        # modo Avanzado
-MODELO_IMAGEN = os.getenv("GEMINI_IMAGE_MODEL", "imagen-3.0-generate-002")
+MODELO_IMAGEN = os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image")
 MODELO_DEEPSEEK = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
 MODELO_GROK = os.getenv("GROK_MODEL", "grok-3-mini")
 OLLAMA_URL_DEFAULT = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -130,20 +131,61 @@ def login_requerido(f):
         return f(*args, **kwargs)
     return envoltura
 
+def url_publica():
+    return (os.getenv("PUBLIC_URL") or request.url_root).strip().rstrip("/")
+
+
+def codigo_verificacion(variable):
+    """Acepta el código suelto o la etiqueta <meta ...> completa que dan Google y Bing."""
+    valor = os.getenv(variable, "").strip()
+    m = re.search(r"content=[\"']([^\"']+)", valor)
+    return m.group(1) if m else valor
+
+
 @app.context_processor
 def inyectar_seo():
-    base = (os.getenv("PUBLIC_URL") or request.url_root).rstrip("/")
+    base = url_publica()
+    titulo = "JLG IA · Asistente personal con inteligencia artificial"
+    descripcion = "Asistente personal con IA en español: chat, voz, memoria, visión de pantalla, archivos y código."
+    datos = {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "JLG IA",
+        "alternateName": "JLG AI",
+        "url": f"{base}/login",
+        "description": descripcion,
+        "image": f"{base}/static/icons/icon-512.png",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Web",
+        "inLanguage": "es",
+    }
     return {
         "seo": {
-            "titulo": "JLG AI · Asistente Personal Inteligente",
-            "descripcion": "Asistente personal con IA, voz, memoria, visión de pantalla, archivos y código.",
-            "url": request.base_url,
-            "canonical": request.base_url,
-            "base_url": base,
-            "imagen": f"{base}/static/og-image.png",
-            "nombre_sitio": "JLG AI",
+            "titulo": titulo,
+            "descripcion": descripcion,
+            "base": base,
+            "url": base + request.path,
+            "google": codigo_verificacion("GOOGLE_SITE_VERIFICATION"),
+            "bing": codigo_verificacion("BING_SITE_VERIFICATION"),
+            "jsonld": json.dumps(datos, ensure_ascii=False).replace("<", "\\u003c"),
         }
     }
+
+
+@app.get("/robots.txt")
+def robots():
+    return Response(f"User-agent: *\nDisallow: /api/\nDisallow: /logout\n\nSitemap: {url_publica()}/sitemap.xml\n",
+                    mimetype="text/plain")
+
+
+@app.get("/sitemap.xml")
+def sitemap():
+    paginas = ["/login"] + (["/registro"] if REGISTRO_ABIERTO else [])
+    urls = "".join(f"<url><loc>{html.escape(url_publica() + p)}</loc></url>" for p in paginas)
+    return Response('<?xml version="1.0" encoding="UTF-8"?>\n'
+                    f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n',
+                    mimetype="application/xml")
+
 
 @app.get("/manifest.webmanifest")
 def manifiesto():
@@ -1761,119 +1803,127 @@ def generar_archivo_ia(tipo, tema, u, info_web="", fuentes=None):
 
 
 # ---------------------------------------------------------------- generador de imágenes
+_IMG_CORTESIA = (r"^(?:(?:oye|hola|ok)\s+)?(?:jlg\s+(?:ia\s+)?)?(?:por favor\s+)?(?:me\s+)?(?:puedes\s+|podrias\s+)?"
+                 r"(?:(?:quiero|quisiera|necesito|me gustaria)\s+que\s+)?(?:me\s+)?")
+_IMG_CREAR = (r"(?:gener(?:a|ar|ame|arme|es)|cre(?:a|ar|ame|arme|es)|ha(?:z|s|cer|zme|sme|cerme|ces|gas)|disen(?:a|ar|ame|arme|es)|"
+              r"pint(?:a|ar|ame|arme|es))\s+")
+_IMG_ARTICULO = r"(?:una?s?\s+|el\s+|la\s+|otr[oa]\s+)?(?:nuev[oa]\s+|bonit[oa]\s+|lind[oa]\s+|buen[oa]?\s+)?"
+_IMG_BASICO = r"(imagen(?:es)?|fotos?|fotografias?|ilustracion(?:es)?|dibujos?|retratos?"
+_IMG_RESTO = r"\b\s*(?:de\s+|sobre\s+|con\s+|para\s+|donde\s+)?(.*)$"
+_IMG_PATRONES = [
+    _IMG_CORTESIA + _IMG_CREAR + _IMG_ARTICULO + _IMG_BASICO
+    + r"|logo|logotipo|icono|avatar|wallpaper|fondo\s+de\s+pantalla|poster|banner|portada)" + _IMG_RESTO,
+    # Sin verbo de crear solo cuenta si dice de qué: «quiero una imagen de un dragón», «imagen de un gato»
+    _IMG_CORTESIA + r"(?:(?:quiero|quisiera|necesito|dame)\s+)?" + _IMG_ARTICULO.replace(r"el\s+|la\s+|", "") + _IMG_BASICO + r"|logo)\s+(?:de|para|con)\s+(.+)$",
+]
+
+
 def detectar_solicitud_imagen(texto):
     if not texto:
         return None
-    original = texto.strip()
-    limpio = re.sub(r"[.!?¡¿,;]+$", "", sin_tildes(original.lower())).strip()
-
-    m1 = re.match(
-        r"^(?:por favor\s+)?(?:puedes\s+|podrias\s+)?"
-        r"(?:genera|generar|generame|crea|crear|creame|haz|has|hacer|hazme|hasme|disena|disenar|disename|pinta|pintame)\s+"
-        r"(?:una?\s+|el\s+|la\s+)?"
-        r"(imagen|foto|fotografia|ilustracion|dibujo|logo|logotipo|icono|avatar|wallpaper|fondo\s+de\s+pantalla|retrato|poster|banner|portada)\b\s*"
-        r"(?:de\s+|sobre\s+|con\s+|para\s+)?(.*)$",
-        limpio,
-    )
-    if m1:
-        tipo = m1.group(1).strip()
-        desc = re.sub(
-            r"^(?:por favor\s+)?(?:puedes\s+|podrías\s+|podrias\s+)?"
-            r"(?:genera|generar|genérame|generame|crea|crear|créame|creame|haz|has|hacer|hazme|hasme|diseña|disena|diseñar|disenar|diseñame|disename|pinta|píntame|pintame)\s+"
-            r"(?:una?\s+|el\s+|la\s+)?"
-            r"(?:imagen|foto|fotografía|fotografia|ilustración|ilustracion|dibujo|logo|logotipo|ícono|icono|avatar|wallpaper|fondo\s+de\s+pantalla|retrato|póster|poster|banner|portada)\b\s*"
-            r"(?:de\s+|sobre\s+|con\s+|para\s+)?",
-            "",
-            original,
-            flags=re.IGNORECASE,
-        ).strip()
-        if desc.lower() in ("", "cualquiera", "random", "aleatoria", "al azar"):
-            desc = "un paisaje digital futurista vibrante con luces neón y detalles cinematográficos"
-        if tipo in ("logo", "logotipo", "icono", "avatar", "wallpaper", "fondo de pantalla", "poster", "banner", "portada"):
+    original = unicodedata.normalize("NFC", texto).strip().strip("¡!¿?.,; ")
+    limpio = sin_tildes(original.lower())  # misma longitud: las posiciones valen para el original
+    if len(limpio) != len(original):
+        original = limpio
+    for patron in _IMG_PATRONES:
+        m = re.match(patron, limpio, re.S)
+        if m:
+            tipo, desc = m.group(1), original[m.start(2):m.end(2)].strip()
+            if desc.lower() in ("", "cualquiera", "random", "aleatoria", "al azar"):
+                desc = "un paisaje digital futurista vibrante con luces neón y detalles cinematográficos"
+            if re.match(r"imagen|foto|ilustracion|dibujo|retrato", tipo):
+                return desc
             return f"{tipo} de {desc}"
-        return desc
+    m = re.match(_IMG_CORTESIA + r"(?:dibuj(?:a|ar|ame|arme|es)|ilustr(?:a|ar|ame|arme|es))\s+(.+)$", limpio, re.S)
+    return original[m.start(1):m.end(1)].strip() if m else None
 
-    m2 = re.match(
-        r"^(?:por favor\s+)?(?:puedes\s+|podrias\s+)?"
-        r"(?:dibuja|dibujar|dibujame|ilustra|ilustrar|ilustrame)\s+"
-        r"(?:una?\s+|el\s+|la\s+)?(.+)$",
-        limpio,
-    )
-    if m2:
-        return re.sub(
-            r"^(?:por favor\s+)?(?:puedes\s+|podrías\s+|podrias\s+)?"
-            r"(?:dibuja|dibujar|dibújame|dibujame|ilustra|ilustrar|ilústrame|ilustrame)\s+",
-            "",
-            original,
-            flags=re.IGNORECASE,
-        ).strip()
 
+_img_sin_cuota = {}  # modelo de Gemini -> hasta cuándo no volver a probarlo
+_img_turno = threading.Lock()
+
+
+def _guardar_imagen(datos, mime):
+    nombre = f"img_{int(time.time())}_{secrets.token_hex(4)}.{'png' if 'png' in mime else 'webp' if 'webp' in mime else 'jpg'}"
+    with open(os.path.join(GENERATED_DIR, nombre), "wb") as f:
+        f.write(datos)
+    return nombre
+
+
+def _describir_en_ingles(pedido):
+    """El servicio gratuito casi no entiende español: sin esto dibuja otra cosa."""
+    try:
+        r = generar_simple(
+            "Convierte este pedido en un prompt en inglés para un generador de imágenes sencillo, que se pierde con textos largos. "
+            "Empieza por el sujeto principal, en primer plano y bien visible, y luego lo demás que pide, en frases cortas "
+            "separadas por comas. No añadas elementos nuevos: solo un estilo al final. Máximo 25 palabras. "
+            f"Responde únicamente el prompt.\n\nPedido: {pedido[:800]}",
+            types.GenerateContentConfig(temperature=0.4, http_options=types.HttpOptions(timeout=12000)),
+            primero=MODELO_MEMORIA)
+        return (r.text or "").strip().strip('"')[:900] or pedido
+    except Exception as e:
+        print(f"⚠️ Prompt de imagen sin traducir: {str(e)[:120]}", flush=True)
+        return pedido
+
+
+def _imagen_gemini(modelo, prompt):
+    res = client.models.generate_content(
+        model=modelo, contents=f"Genera una imagen de alta calidad: {prompt}",
+        config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]))
+    for cand in res.candidates or []:
+        for part in (cand.content and cand.content.parts) or []:
+            if part.inline_data and part.inline_data.data:
+                return _guardar_imagen(part.inline_data.data, part.inline_data.mime_type or "")
     return None
 
 
-def generar_imagen_ia(prompt):
-    errores = []
-    modelos_img = []
-    for m in [MODELO_IMAGEN, "imagen-3.0-generate-002", "imagen-3.0-fast-generate-001"]:
-        if m and m not in modelos_img:
-            modelos_img.append(m)
-
-    for m in modelos_img:
-        try:
-            res = client.models.generate_images(
-                model=m,
-                prompt=prompt,
-                config=types.GenerateImagesConfig(number_of_images=1, output_mime_type="image/png"),
-            )
-            if getattr(res, "generated_images", None):
-                raw_data = res.generated_images[0].image.image_bytes
-                if isinstance(raw_data, str):
-                    raw_data = base64.b64decode(raw_data)
-                if raw_data:
-                    nombre = f"img_{int(time.time())}_{secrets.token_hex(4)}.png"
-                    with open(os.path.join(GENERATED_DIR, nombre), "wb") as f:
-                        f.write(raw_data)
-                    return nombre, None
-        except Exception as e:
-            errores.append(f"{m}: {str(e)[:120]}")
-
-    for m in ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"]:
-        try:
-            res = client.models.generate_content(
-                model=m,
-                contents=f"Genera una imagen de alta calidad: {prompt}",
-                config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]),
-            )
-            for cand in (getattr(res, "candidates", None) or []):
-                for part in (getattr(cand.content, "parts", None) or []):
-                    inline = getattr(part, "inline_data", None)
-                    if inline and getattr(inline, "data", None):
-                        raw_data = inline.data
-                        if isinstance(raw_data, str):
-                            raw_data = base64.b64decode(raw_data)
-                        mime = getattr(inline, "mime_type", "") or "image/png"
-                        ext = "jpg" if "jpeg" in mime or "jpg" in mime else "png"
-                        nombre = f"img_{int(time.time())}_{secrets.token_hex(4)}.{ext}"
-                        with open(os.path.join(GENERATED_DIR, nombre), "wb") as f:
-                            f.write(raw_data)
-                        return nombre, None
-        except Exception as e:
-            errores.append(f"{m}: {str(e)[:120]}")
-
+def _imagen_pollinations(prompt):
+    clave = os.getenv("POLLINATIONS_API_KEY", "").strip()
+    base = "https://gen.pollinations.ai/image/" if clave else "https://image.pollinations.ai/prompt/"
+    url = (f"{base}{quote(prompt, safe='')}?width=1024&height=1024&nologo=true&model=flux"
+           f"&seed={secrets.randbelow(10**9)}")
+    cabeceras = {"User-Agent": "Mozilla/5.0"}
+    if clave:
+        cabeceras["Authorization"] = f"Bearer {clave}"
+    # Sin clave permite 1 imagen cada 45 s por red: se espera el turno que indica el propio servicio
+    limite = time.time() + 150
+    if not _img_turno.acquire(timeout=100):
+        return None
     try:
-        url_fb = f"https://image.pollinations.ai/prompt/{quote(prompt)}?width=1024&height=1024&nologo=true"
-        req = Request(url_fb, headers={"User-Agent": "Mozilla/5.0"})
-        with urlopen(req, timeout=25) as resp:
-            raw_data = resp.read()
-        if raw_data and len(raw_data) > 2000:
-            nombre = f"img_{int(time.time())}_{secrets.token_hex(4)}.jpg"
-            with open(os.path.join(GENERATED_DIR, nombre), "wb") as f:
-                f.write(raw_data)
+        while True:
+            try:
+                with urlopen(Request(url, headers=cabeceras), timeout=60) as resp:
+                    datos, mime = resp.read(), resp.headers.get("Content-Type", "")
+                return _guardar_imagen(datos, mime) if mime.startswith("image/") and len(datos) > 2000 else None
+            except HTTPError as e:
+                espera = e.headers.get("Retry-After", "")
+                pausa = min(int(espera), 50) + 1 if espera.isdigit() else 5
+                if (e.code not in (402, 429, 503) or (e.code == 402 and not espera)
+                        or time.time() + pausa > limite):
+                    raise
+                time.sleep(pausa)
+    finally:
+        _img_turno.release()
+
+
+def generar_imagen_ia(prompt):
+    for m in dict.fromkeys([MODELO_IMAGEN, "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image"]):
+        if not m or _img_sin_cuota.get(m, 0) > time.time():
+            continue
+        try:
+            nombre = _imagen_gemini(m, prompt)
+            if nombre:
+                return nombre, None
+        except Exception as e:
+            print(f"⚠️ Imagen con {m}: {str(e)[:200]}", flush=True)
+            if "429" in str(e):  # «limit: 0» = la clave gratuita no incluye imágenes
+                _img_sin_cuota[m] = time.time() + (6 * 3600 if "limit: 0" in str(e) else 600)
+    try:
+        nombre = _imagen_pollinations(_describir_en_ingles(prompt))
+        if nombre:
             return nombre, None
     except Exception as e:
-        errores.append(f"fallback: {str(e)[:120]}")
-
-    return None, (errores[0] if errores else "No se pudo generar la imagen.")
+        print(f"⚠️ Imagen gratuita: {str(e)[:200]}", flush=True)
+    return None, "El servicio gratuito de imágenes está ocupado ahora mismo. Espera un minuto y vuelve a pedirla."
 
 
 # ---------------------------------------------------------------- comandos, búsquedas y control del sistema
@@ -2363,6 +2413,23 @@ def fuentes_markdown(resultados):
     return "\n\n---\n**Fuentes:** " + " · ".join(enlaces) if enlaces else ""
 
 
+def en_esta_pc(u):
+    """Órdenes al PC: solo la cuenta admin y desde este mismo equipo (ni web, ni ngrok, ni wifi)."""
+    return bool(APPS_LOCALES and control_pc.DISPONIBLE and u.es_admin
+                and request.remote_addr in ("127.0.0.1", "::1") and not request.headers.get("X-Forwarded-For"))
+
+
+def pedir_acciones_json(prompt):
+    try:
+        r = generar_simple(prompt, types.GenerateContentConfig(
+            response_mime_type="application/json", temperature=0,
+            http_options=types.HttpOptions(timeout=10000)), primero=MODELO_MEMORIA)  # por voz no se puede esperar un minuto
+        return json.loads(r.text or "{}")
+    except Exception as e:
+        print(f"⚠️ No se pudo interpretar la orden: {str(e)[:120]}", flush=True)
+        return None
+
+
 # ---------------------------------------------------------------- chat principal
 @app.post("/api/chat")
 @login_requerido
@@ -2445,14 +2512,36 @@ def chat():
 
     es_agente = (agente_modo in ("local", "github")) and not es_offline
     respuesta_app, url_abrir = (None, None) if es_agente else intentar_abrir_app(u, texto)
+    por_voz = request.form.get("voz") == "1"
+    control_local = en_esta_pc(u)
+    if url_abrir and control_local:
+        # La ventana del asistente bloquea las pestañas que nadie pulsó: la abre Windows
+        os.startfile(url_abrir)
+        url_abrir = None
     respuesta_rec, payload_rec = (None, None) if (es_agente or respuesta_app) else detectar_recordatorio(texto)
     tipo_archivo, tema_archivo = (None, None) if (es_offline or es_agente or respuesta_app or respuesta_rec or archivo) else detectar_solicitud_archivo(texto)
     prompt_imagen = None if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or archivo) else detectar_solicitud_imagen(texto)
     urls_leer = [] if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen) else extraer_urls_mensaje(texto)
 
+    puede_controlar = control_local and texto and not (
+        es_agente or archivo or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen)
+    if por_voz:
+        config.system_instruction += (
+            "\n\nTu respuesta se va a escuchar, no a leer: contesta en una a tres frases naturales, "
+            "sin listas, tablas, enlaces ni emojis, salvo que pidan más detalle.")
+    if control_local:
+        config.system_instruction += (
+            "\n\nEstás en la PC del usuario, pero en esta respuesta no puedes actuar sobre ella: "
+            "nunca digas que has abierto, cambiado o hecho algo en el equipo.")
+
     def generar():
         trozos = []
-        if es_offline:
+        acciones = control_pc.interpretar(uid, texto, None if es_offline else pedir_acciones_json) if puede_controlar else []
+        if acciones:
+            hecho = control_pc.ejecutar(uid, acciones)
+            trozos.append(hecho)
+            yield hecho
+        elif es_offline:
             if requiere_vision_binaria and not any(
                 getattr(p, "text", "").startswith("[Contenido extraído") for p in contenidos[-1].parts
             ):
@@ -2554,19 +2643,23 @@ def chat():
                 trozos.append(aviso_err)
                 yield aviso_err
         elif prompt_imagen:
-            aviso_img = f"🎨 *Generando imagen: «{prompt_imagen}»...*\n\n"
+            aviso_img = f"🎨 *Generando imagen: «{prompt_imagen}»... Puede tardar hasta un par de minutos.*\n\n"
             trozos.append(aviso_img)
             yield aviso_img
             nombre_img, err_img = generar_imagen_ia(prompt_imagen)
             if nombre_img:
+                if por_voz and control_local:  # el asistente de voz no tiene dónde mostrarla
+                    os.startfile(os.path.join(GENERATED_DIR, nombre_img))
+                    yield "Listo, te abrí la imagen en la pantalla.\n\n"
+                titulo_img = re.sub(r"[\[\]\n]+", " ", prompt_imagen)[:200]
                 bloque_img = (
-                    f"![{prompt_imagen}](/api/imagenes/{nombre_img})\n\n"
+                    f"![{titulo_img}](/api/imagenes/{nombre_img})\n\n"
                     f"[⬇️ Descargar imagen](/api/imagenes/{nombre_img}?descargar=1)"
                 )
                 trozos.append(bloque_img)
                 yield bloque_img
             else:
-                aviso_err = f"⚠️ No se pudo generar la imagen con los modelos disponibles ({err_img})."
+                aviso_err = f"⚠️ {err_img}"
                 trozos.append(aviso_err)
                 yield aviso_err
         else:
@@ -2588,7 +2681,11 @@ def chat():
                             text=f"[No se pudo extraer el texto de {u_link}: {err_u}. Indícalo brevemente.]"
                         ))
 
-            if BUSQUEDA_WEB and texto and not leyo_url and not urls_leer and not archivo:
+            # Por voz solo se consulta si buscar cuando la pregunta suena a algo actual: ahorra una espera
+            puede_buscar = not por_voz or re.search(
+                r"\b(hoy|ayer|ahora|actual\w*|ultim\w+|noticias?|gano|resultado|precio|cuesta|dolar|clima|tiempo hace|"
+                r"temperatura|estren\w+|busca\w*|internet|20[2-9]\d|presidente|partido)\b", sin_tildes(texto.lower()))
+            if BUSQUEDA_WEB and puede_buscar and texto and not leyo_url and not urls_leer and not archivo:
                 consulta = decidir_busqueda(texto, contexto_previo)
                 if consulta:
                     aviso_busqueda = f"🔎 *Busqué en internet: «{consulta}»*\n\n"
@@ -2788,4 +2885,4 @@ def demasiado_grande(_):
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=os.getenv("FLASK_DEBUG") == "1", threaded=True)
+    app.run(host=os.getenv("HOST", "0.0.0.0"), port=port, debug=os.getenv("FLASK_DEBUG") == "1", threaded=True)

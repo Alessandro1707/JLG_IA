@@ -1167,7 +1167,7 @@ function pintarRecordatorios() {
       // Sesiones del plan que pasaron hace más de 2 h (app cerrada): se descartan sin avisar
       if (r.plan && rest < -7200) continue;
       sonarAlarma();
-      leerEnVoz(`Recordatorio: ${r.texto}`);
+      hablarYSeguir(`Recordatorio: ${r.texto}`);
       burbujaModelo(`⏰ **${r.tipo === 'reunion' ? '📅 ' : r.plan ? '📚 ' : ''}Recordatorio:** ${r.texto}`);
       scrollAbajo(true);
       if ('Notification' in window && Notification.permission === 'granted') {
@@ -1854,6 +1854,8 @@ let btnTTSActual = null;
 
 function detenerVozActual() {
   if (audioTTSActual) {
+    // Vaciar src dispara onerror, que volvería a leer el texto con la voz del navegador
+    audioTTSActual.onended = audioTTSActual.onerror = null;
     audioTTSActual.pause();
     audioTTSActual.src = '';
     audioTTSActual = null;
@@ -1863,6 +1865,14 @@ function detenerVozActual() {
     btnTTSActual.classList.remove('on');
     btnTTSActual = null;
   }
+}
+
+// Habla sin que el micrófono se oiga a sí mismo y, en manos libres, vuelve a escuchar al terminar
+function hablarYSeguir(texto) {
+  if (reconociendo) detenerMic(true);
+  return leerEnVoz(texto, null, () => {
+    if (handsFree && !state.busy && !reconociendo) iniciarMic();
+  });
 }
 
 async function leerEnVoz(texto, btn, alTerminar) {
@@ -2045,7 +2055,8 @@ function modoOcupado(on) {
 function pideSalirManosLibres(texto) {
   const t = (texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   return /\b(desactiva|desactivar|salir|apaga|apagar|deten|detener|termina)\s+(el\s+|de\s+)?(modo\s+)?manos\s+libres\b/.test(t)
-    || /\bdeja\s+de\s+escuchar\b/.test(t);
+    || /\bdeja\s+de\s+escuchar\b/.test(t)
+    || /^(adios|hasta luego|descansa|eso es todo)[\s.,!]*$/.test(t);
 }
 
 async function enviar() {

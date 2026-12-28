@@ -45,3 +45,16 @@ Las capturas de pantalla siempre las lee Gemini, porque estos modelos no ven im�
 Personalidad **💘 Cupido**: pega una captura del chat (Ctrl+V) o cuenta qué pasó. Elige el tono
 (los 5 o uno solo), la app donde hablas y atajos como Primer mensaje, Pedir cita, Rescate o ¿Le gusto?.
 Cada opción sale con su botón **Copiar**.
+
+## Asistente de voz en segundo plano (Windows)
+Ejecuta `activar_inicio.bat` una vez. Al iniciar sesión en Windows, JLG IA te saluda con la hora y tus pendientes y
+queda atento, sin navegador ni ventana: solo una esfera en la esquina.
+- Di «Oye JLG» y la orden o la pregunta. Si JLG termina preguntando, contesta sin repetir la frase.
+- Esfera: clic para hablar o callarlo, arrastrar para moverla, clic derecho para silenciar el micrófono o cerrar.
+- «Oye JLG» se reconoce en esta PC. Lo que digas después va a Gemini si hace falta para entenderlo o responder.
+- Usa la cuenta administradora de esta PC. No abre ningún puerto. Para quitarlo, `quitar_inicio.bat`; fallos en `asistente.log`.
+
+Órdenes: «abre AutoCAD», «busca mi informe de historia» y luego «abre el dos», «abre descargas», «pon Brave a la izquierda»,
+«minimiza todo», «brillo al 40», «volumen al 20», «haz una captura», «recuérdame en 10 minutos…»,
+«abre el bloc de notas y escribe comprar pan». Al escribir nunca pulsa enviar. Borrar, mover, enviar y apagar
+esperan a la confirmación por voz.

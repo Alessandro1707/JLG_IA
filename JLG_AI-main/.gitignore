@@ -13,3 +13,8 @@ generated_images/
 
 .env
 api.env
+
+# Asistente de Windows
+asistente.log
+modelos_voz/
+recordatorios_asistente.json

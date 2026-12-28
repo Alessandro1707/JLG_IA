@@ -1,0 +1,573 @@
+"""Asistente de JLG IA en segundo plano (Windows): sin navegador, sin ventana y sin puertos abiertos.
+
+Escucha «Oye JLG» dentro de esta PC (Vosk). Solo lo que se dice después de esa frase, o justo tras una
+pregunta suya, se transcribe con Gemini. Las órdenes pasan por el mismo chat que usa la web.
+Lo único visible es una esfera: clic para hablar o callarlo, clic derecho para el menú.
+"""
+import asyncio
+import ctypes
+import io
+import json
+import os
+import queue
+import random
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+import wave
+from collections import deque
+from datetime import datetime
+from urllib.parse import unquote
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+os.chdir(BASE)
+sys.path.insert(0, BASE)
+if __name__ == "__main__":  # uno solo a la vez, y antes de tocar el registro del que ya está abierto
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateMutexW(None, False, "JLG_IA_asistente")
+    if ctypes.get_last_error() == 183:
+        sys.exit(0)
+if sys.stdout is None or sys.executable.lower().endswith("pythonw.exe"):
+    sys.stdout = sys.stderr = open("asistente.log", "w", encoding="utf-8", buffering=1)
+os.environ["ENABLE_LOCAL_APPS"] = "1"
+
+import numpy as np  # noqa: E402
+import sounddevice as sd  # noqa: E402
+import vosk  # noqa: E402
+
+MODELO = os.path.join(BASE, "modelos_voz", "vosk-model-small-es-0.42")
+RECORDATORIOS = os.path.join(BASE, "recordatorios_asistente.json")
+VOZ = os.getenv("JLG_VOZ", "es-PE-CamilaNeural")
+HZ = 16000
+BLOQUE = HZ // 10  # 100 ms
+CLAVE = ["oye", "jota", "ele", "ge"]
+DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+         "noviembre", "diciembre"]
+
+
+def normal(t):
+    t = "".join(c for c in unicodedata.normalize("NFD", t.lower()) if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9ñ ]+", " ", t).strip()
+
+
+# ---------------------------------------------------------------- oído
+class Oido:
+    """Recibe bloques de 100 ms. Llama a al_oir(pcm) con lo dicho después de «Oye JLG»."""
+
+    def __init__(self, modelo, al_oir, al_estado=lambda e: None, al_activar=lambda: None):
+        self.modelo, self.al_oir, self.al_estado, self.al_activar = modelo, al_oir, al_estado, al_activar
+        self.gramatica = json.dumps([" ".join(CLAVE), "[unk]"])
+        self.ruido, self.nivel = 150.0, 0.0
+        self.previo = deque(maxlen=5)
+        self.rec = None
+        self.orden = None
+        self.pedido = None  # segundos de espera si alguien pide escuchar sin la frase
+        self.candado = threading.Lock()
+
+    def escuchar(self, espera=6.0):
+        self.pedido = espera
+
+    @staticmethod
+    def _rms(pcm):
+        x = np.frombuffer(pcm, np.int16).astype(np.float32)
+        return float(np.sqrt(np.mean(x * x))) if len(x) else 0.0
+
+    def _hay_voz(self, pcm):
+        rms = self._rms(pcm)
+        self.nivel = min(1.0, rms / 3000)
+        # El ruido de fondo se sigue rápido al bajar y muy despacio al subir
+        self.ruido += (rms - self.ruido) * (0.3 if rms < self.ruido else 0.01)
+        return rms > max(140.0, self.ruido * 2.5)
+
+    def _empezar_orden(self, inicial, espera):
+        self.rec = None
+        self.orden = {"pcm": bytearray(inicial), "voz": 0, "silencio": 0, "bloques": 0, "espera": espera, "aviso": False}
+        # Si se dijo todo seguido, la orden ya viene aquí (tras el final de «ge»)
+        for i in range(BLOQUE * 2, len(inicial) - BLOQUE, BLOQUE * 2):
+            if self._rms(inicial[i:i + BLOQUE * 2]) > max(140.0, self.ruido * 2.5):
+                self.orden["voz"] += 1
+                self.orden["silencio"] = 0
+            else:
+                self.orden["silencio"] += 1
+        self.al_estado("escuchando")
+
+    def bloque(self, pcm):
+        with self.candado:
+            voz = self._hay_voz(pcm)
+            if self.pedido is not None:
+                espera, self.pedido = self.pedido, None
+                if self.orden is None:
+                    self._empezar_orden(b"", espera)
+            if self.orden is not None:
+                self._seguir_orden(pcm, voz)
+            else:
+                self._buscar_clave(pcm, voz)
+            self.previo.append(pcm)
+
+    def _buscar_clave(self, pcm, voz):
+        if self.rec is None:
+            if not voz:
+                return
+            self.rec = vosk.KaldiRecognizer(self.modelo, HZ, self.gramatica)
+            self.rec.SetWords(True)
+            self.rec.SetPartialWords(True)
+            self.oido, self.quieto = bytearray(b"".join(self.previo)), 0
+            if self.oido:
+                self.rec.AcceptWaveform(bytes(self.oido))
+        self.quieto = 0 if voz else self.quieto + 1
+        self.oido += pcm
+        if self.rec.AcceptWaveform(pcm):
+            palabras = json.loads(self.rec.Result()).get("result", [])
+        else:
+            palabras = json.loads(self.rec.PartialResult()).get("partial_result", [])
+        fin = self._fin_clave(palabras)
+        if fin is not None:
+            self.al_activar()
+            self._empezar_orden(self.oido[int(fin * HZ) * 2:], 6.0)
+        elif self.quieto > 12 or len(self.oido) > HZ * 2 * 40:
+            self.rec = None
+
+    @staticmethod
+    def _fin_clave(palabras):
+        for i in range(len(palabras) - 3):
+            p = palabras[i:i + 4]
+            if ([x["word"] for x in p] == CLAVE and p[3]["end"] - p[0]["start"] < 2.2
+                    and min(x.get("conf", 1) for x in p) >= 0.6):
+                return p[3]["end"]
+        return None
+
+    def _seguir_orden(self, pcm, voz):
+        o = self.orden
+        o["pcm"] += pcm
+        o["bloques"] += 1
+        if voz:
+            o["voz"] += 1
+            o["silencio"] = 0
+        else:
+            o["silencio"] += 1
+        hablo = o["voz"] >= 3
+        if not hablo and o["silencio"] == 7 and not o["aviso"]:
+            o["aviso"] = True
+            self.al_estado("te_escucho")
+        if (hablo and o["silencio"] >= 11) or o["bloques"] >= 150:
+            self.orden = None
+            self.al_estado("pensando")
+            self.al_oir(bytes(o["pcm"]))
+        elif not hablo and o["bloques"] >= o["espera"] * 10:
+            self.orden = None
+            self.al_estado("espera")
+
+
+# ---------------------------------------------------------------- voz
+def para_leer(texto):
+    t = re.sub(r"\n+---\n\*\*Fuentes:.*", "", texto, flags=re.S)
+    t = re.sub(r"^(?:🔎|🌐|📊|🎨) \*[^\n]*\*\s*$", "", t, flags=re.M)
+    t = re.sub(r"```.*?```", " Te dejé el código en el chat. ", t, flags=re.S)
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", t)
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"https?://\S+|\[\[[^\]]*\]\]", "", t)
+    t = re.sub(r"[*#_`>|~]", "", t)
+    t = "".join(c for c in t if unicodedata.category(c) not in ("So", "Cs", "Co") and c not in "\ufe0f\u200d")
+    t = re.sub(r"\s*\n\s*", "\n", t).strip()
+    if len(t) > 700:
+        corte = max(t.rfind(". ", 0, 700), t.rfind("\n", 0, 700))
+        t = t[:corte + 1 if corte > 200 else 700] + " El resto quedó guardado en el chat."
+    return t
+
+
+class Voz:
+    def __init__(self, sintetizar):
+        self.sintetizar, self.parar, self.candado = sintetizar, threading.Event(), threading.Lock()
+        self.hablando = False
+
+    def callar(self):
+        self.parar.set()
+
+    def decir(self, texto):
+        """Habla y espera a terminar. Devuelve False si lo interrumpieron."""
+        texto = para_leer(texto)
+        if not texto:
+            return True
+        with self.candado:
+            self.parar.clear()
+            self.hablando = True
+            try:
+                try:
+                    mp3 = asyncio.run(asyncio.wait_for(self.sintetizar(texto, VOZ), 12))
+                    if not mp3:
+                        raise RuntimeError("sin audio")
+                    self._reproducir(mp3)
+                except Exception as e:
+                    print(f"Voz neuronal no disponible: {str(e)[:100]}")
+                    self._voz_windows(texto)
+            finally:
+                self.hablando = False
+            return not self.parar.is_set()
+
+    def _reproducir(self, mp3):
+        mci = ctypes.windll.winmm.mciSendStringW
+
+        def orden(cmd):
+            b = ctypes.create_unicode_buffer(128)
+            if mci(cmd, b, 128, None):
+                raise RuntimeError("no se pudo reproducir el audio")
+            return b.value
+
+        ruta = os.path.join(tempfile.gettempdir(), f"jlg_voz_{os.getpid()}_{random.randrange(10**6)}.mp3")
+        with open(ruta, "wb") as f:
+            f.write(mp3)
+        try:
+            orden(f'open "{ruta}" type mpegvideo alias jlg')
+            try:
+                orden("play jlg")
+                while orden("status jlg mode") == "playing" and not self.parar.wait(0.05):
+                    pass
+            finally:
+                orden("close jlg")
+        finally:
+            os.remove(ruta)
+
+    def _voz_windows(self, texto):
+        if self.parar.is_set():
+            return
+        guion = ("[Console]::InputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Speech; "
+                 "$v=New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                 "$e=$v.GetInstalledVoices()|?{$_.VoiceInfo.Culture.Name -like 'es*'}|select -First 1; "
+                 "if($e){$v.SelectVoice($e.VoiceInfo.Name)}; $v.Speak([Console]::In.ReadToEnd())")
+        p = subprocess.Popen(["powershell", "-NoProfile", "-Command", guion], stdin=subprocess.PIPE,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        p.stdin.write(texto.encode("utf-8"))
+        p.stdin.close()
+        while p.poll() is None:
+            if self.parar.wait(0.05):
+                p.kill()
+
+
+# ---------------------------------------------------------------- cerebro
+class Cerebro:
+    """Usa el chat de la app dentro de este mismo programa: sin servidor ni contraseña."""
+
+    def __init__(self, modelo_vosk):
+        import app as servidor
+        import control_pc
+        self.s, self.pc, self.vosk = servidor, control_pc, modelo_vosk
+        self.conv, self.ultimo = None, ""
+        self.candado = threading.Lock()
+        with servidor.app.app_context():
+            u = servidor.Usuario.query.filter_by(es_admin=True).first()
+            self.uid = u.id if u else None
+            self.nombre = u.nombre.split(" ")[0].capitalize() if u else ""
+        self.cliente = servidor.app.test_client()
+        with self.cliente.session_transaction() as ses:
+            ses["uid"] = self.uid
+        try:
+            with open(RECORDATORIOS, encoding="utf-8") as f:
+                self.recordatorios = json.load(f)
+        except (OSError, ValueError):
+            self.recordatorios = []
+
+    def _guardar(self):
+        with open(RECORDATORIOS, "w", encoding="utf-8") as f:
+            json.dump(self.recordatorios, f, ensure_ascii=False)
+
+    def recordar(self, datos):
+        vence = time.time() + float(datos.get("segundos") or 60)
+        if datos.get("hora_reloj"):
+            h, m = map(int, datos["hora_reloj"].split(":"))
+            vence = datetime.now().replace(hour=h, minute=m, second=0, microsecond=0).timestamp()
+            if vence <= time.time():
+                vence += 86400
+        with self.candado:
+            self.recordatorios.append({"texto": datos.get("texto") or "Recordatorio", "vence": vence})
+            self._guardar()
+
+    def vencidos(self):
+        with self.candado:
+            ya = [r for r in self.recordatorios if r["vence"] <= time.time()]
+            if ya:
+                self.recordatorios = [r for r in self.recordatorios if r not in ya]
+                self._guardar()
+        return ya
+
+    def saludo(self):
+        d = datetime.now()
+        hola = "Buenos días" if d.hour < 12 else "Buenas tardes" if d.hour < 19 else "Buenas noches"
+        hora = d.hour % 12 or 12
+        partes = [f"{hola}, {self.nombre}.",
+                  f"{'Es la' if hora == 1 else 'Son las'} {hora}{f' y {d.minute}' if d.minute else ' en punto'} "
+                  f"del {DIAS[d.weekday()]} {d.day} de {MESES[d.month - 1]}."]
+
+        def lista(rs):
+            return "; ".join(r["texto"] for r in rs[:3]) + (f"; y {len(rs) - 3} más" if len(rs) > 3 else "")
+
+        pasados = self.vencidos()
+        if pasados:
+            partes.append("Mientras no estabas " + ("venció un recordatorio" if len(pasados) == 1
+                          else f"vencieron {len(pasados)} recordatorios") + f": {lista(pasados)}.")
+        fin = d.replace(hour=23, minute=59, second=59).timestamp()
+        hoy = sorted((r for r in self.recordatorios if r["vence"] <= fin), key=lambda r: r["vence"])
+        partes.append(f"Para hoy tienes {'un pendiente' if len(hoy) == 1 else f'{len(hoy)} pendientes'}: {lista(hoy)}."
+                      if hoy else "No tienes pendientes para hoy.")
+        return " ".join(partes + ["¿En qué te ayudo?"])
+
+    def transcribir(self, pcm):
+        rec = vosk.KaldiRecognizer(self.vosk, HZ)
+        rec.SetWords(True)
+        rec.AcceptWaveform(pcm + b"\0" * HZ)
+        r = json.loads(rec.FinalResult())
+        local = r.get("text", "").strip()
+        if not local:
+            return ""
+        # Las órdenes simples que se oyeron con claridad no salen de esta PC
+        confianza = [p["conf"] for p in r["result"]]
+        numerado = cifras(local)
+        if min(confianza) >= 0.75 and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
+            return numerado
+        if min(confianza) >= 0.85:  # se oyó con claridad: no hace falta subir el audio
+            return numerado
+        b = io.BytesIO()
+        with wave.open(b, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(HZ)
+            w.writeframes(pcm)
+        try:
+            t = self.s.types
+            x = self.s.generar_simple(
+                [t.Part.from_bytes(data=b.getvalue(), mime_type="audio/wav"),
+                 "Transcribe exactamente lo que dice este audio en español, sin comentarios ni comillas. "
+                 "Si no hay voz clara, responde solo: NADA"],
+                t.GenerateContentConfig(temperature=0, http_options=t.HttpOptions(timeout=12000)),
+                primero=self.s.MODELO_MEMORIA)
+            x = (x.text or "").strip()
+            return "" if normal(x) == "nada" else cifras(x)
+        except Exception as e:
+            print(f"Transcripción local por fallo de red: {str(e)[:100]}")
+            return numerado
+
+    def preguntar(self, texto):
+        datos = {"message": texto, "voz": "1"}
+        if self.conv:
+            datos["conversacion_id"] = str(self.conv)
+        r = self.cliente.post("/api/chat", data=datos, content_type="multipart/form-data")
+        cuerpo = r.get_data(as_text=True)
+        if r.status_code != 200:
+            print(f"Chat {r.status_code}: {cuerpo[:200]}")
+            self.conv = None
+            return "Tuve un problema para responder. Inténtalo otra vez."
+        self.conv = r.headers.get("X-Conversacion-Id") or self.conv
+        if r.headers.get("X-Recordatorio"):
+            self.recordar(json.loads(unquote(r.headers["X-Recordatorio"])))
+        return cuerpo
+
+
+_NUM = {n: i for i, n in enumerate(
+    "cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete "
+    "dieciocho diecinueve veinte veintiuno veintidós veintitrés veinticuatro veinticinco veintiséis veintisiete "
+    "veintiocho veintinueve".split())}
+_NUM.update({"treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60, "setenta": 70, "ochenta": 80,
+             "noventa": 90, "cien": 100})
+
+
+def cifras(texto):
+    """«en treinta y cinco minutos» -> «en 35 minutos»: los recordatorios esperan números."""
+    t = re.sub(r"\b(un|una) (?=(minuto|hora|segundo)\b)", "1 ", texto)
+    t = re.sub(r"\bmedia hora\b", "30 minutos", t)
+    decenas = "treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa"
+    t = re.sub(rf"\b({decenas}) y (uno|un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)\b",
+               lambda m: str(_NUM[m[1]] + _NUM.get(m[2], 1)), t)
+    t = re.sub(r"\b(" + "|".join(n for n in _NUM if n != "uno") + r")\b", lambda m: str(_NUM[m[1]]), t)
+    return re.sub(r"\ba las (\d+) y (\d+)\b", lambda m: f"a las {m[1]}:{int(m[2]):02d}", t)
+
+
+def despedida(texto):
+    t = re.sub(r"\s*(jlg|jota ele ge)$", "", normal(texto))
+    if re.fullmatch(r"(silencio|callate|para|basta|ya|nada|olvidalo|gracias|hasta luego|adios|eso es todo)", t):
+        return "callar"
+    if re.fullmatch(r"(deja de escuchar|apaga el microfono|silencia el microfono|descansa)", t):
+        return "silenciar"
+    return None
+
+
+# ---------------------------------------------------------------- programa
+class Asistente:
+    COLORES = {"espera": "#2a7f6c", "escuchando": "#c8ff4d", "te_escucho": "#c8ff4d", "pensando": "#f5b942",
+               "hablando": "#36e0b4", "silenciado": "#5b5b66", "iniciando": "#3b3b46"}
+
+    def __init__(self):
+        self.estado, self.silenciado, self.ultimo = "iniciando", False, ""
+        self.cola = queue.Queue()
+        self.oido = self.cerebro = self.voz = None
+
+    # ---- sonido y órdenes (hilos)
+    def poner(self, estado):
+        self.estado = estado
+        if estado == "te_escucho":
+            t = np.linspace(0, 0.14, int(HZ * 0.14), False)
+            sd.play((np.sin(2 * np.pi * 880 * t) * np.hanning(len(t)) * 3500).astype(np.int16), HZ)
+
+    def decir(self, texto):
+        self.poner("hablando")
+        seguido = self.voz.decir(texto)
+        if self.estado == "hablando":
+            self.poner("silenciado" if self.silenciado else "espera")
+        # Si termina preguntando, se puede contestar sin repetir «Oye JLG»
+        if seguido and not self.silenciado and re.search(r"(\?|dime cu[aá]l[^.\n]*[.»]*)\s*$", para_leer(texto), re.I):
+            time.sleep(0.25)
+            self.oido.escuchar(6)
+
+    def atender(self, pcm):
+        texto = self.cerebro.transcribir(pcm)
+        if len(normal(texto)) < 2:
+            self.poner("espera")
+            return
+        self.ultimo = texto
+        fin = despedida(texto)
+        if fin == "callar":
+            self.poner("espera")
+        elif fin == "silenciar":
+            self.decir("Apago el micrófono. Para activarlo, haz clic en la esfera.")
+            self.silenciar(True)
+        else:
+            espera = threading.Timer(5, lambda: self.voz.decir("Dame un momento."))
+            espera.start()
+            try:
+                respuesta = self.cerebro.preguntar(texto)
+            finally:
+                espera.cancel()
+            self.decir(respuesta)
+
+    def trabajar(self):
+        try:
+            if not os.path.isdir(MODELO):
+                raise RuntimeError("falta el modelo de voz: ejecuta activar_inicio.bat")
+            vosk.SetLogLevel(-1)
+            modelo = vosk.Model(MODELO)
+            self.cerebro = Cerebro(modelo)
+            self.voz = Voz(self.cerebro.s._sintetizar_edge_tts)
+            if self.cerebro.uid is None:
+                self.voz.decir("Todavía no hay ninguna cuenta en esta computadora. Crea la tuya abriendo iniciar punto bat.")
+                return
+            self.oido = Oido(modelo, lambda pcm: self.cola.put(("orden", pcm)), self.poner, self.voz.callar)
+        except Exception as e:
+            print(f"No pude arrancar: {e}")
+            ctypes.windll.user32.MessageBoxW(0, f"JLG IA no pudo arrancar:\n{str(e)[:300]}", "JLG IA", 0x10)
+            os._exit(1)
+        threading.Thread(target=self.microfono, daemon=True).start()
+        threading.Thread(target=self.avisos, daemon=True).start()
+        self.cola.put(("decir", self.cerebro.saludo()))
+        while True:
+            tipo, dato = self.cola.get()
+            try:
+                self.atender(dato) if tipo == "orden" else self.decir(dato)
+            except Exception as e:
+                print(f"Error al atender: {type(e).__name__}: {str(e)[:200]}")
+                self.poner("espera")
+
+    def microfono(self):
+        avisado = False
+        while True:
+            if self.silenciado:
+                time.sleep(0.2)
+                continue
+            try:
+                with sd.RawInputStream(samplerate=HZ, blocksize=BLOQUE, channels=1, dtype="int16") as mic:
+                    avisado = False
+                    while not self.silenciado:
+                        self.oido.bloque(bytes(mic.read(BLOQUE)[0]))
+            except Exception as e:
+                print(f"Micrófono: {str(e)[:120]}")
+                if not avisado:
+                    avisado = True
+                    self.cola.put(("decir", "No puedo usar el micrófono. Revisa que esté conectado y permitido en Windows."))
+                time.sleep(5)
+
+    def avisos(self):
+        while True:
+            time.sleep(1)
+            for r in self.cerebro.vencidos():
+                self.cola.put(("decir", f"Recordatorio: {r['texto']}."))
+
+    def silenciar(self, si):
+        self.silenciado = si
+        self.poner("silenciado" if si else "espera")
+
+    # ---- esfera (hilo principal)
+    def clic(self):
+        if self.oido is None:
+            return
+        if self.voz.hablando:
+            self.voz.callar()
+        elif self.silenciado:
+            self.silenciar(False)
+        else:
+            self.oido.escuchar(6)
+
+    def esfera(self):
+        import tkinter as tk
+        T, FONDO = 60, "#010203"
+        raiz = tk.Tk()
+        raiz.title("JLG IA")
+        raiz.overrideredirect(True)
+        raiz.attributes("-topmost", True, "-transparentcolor", FONDO)
+        raiz.geometry(f"{T}x{T}+{raiz.winfo_screenwidth() - T - 18}+{raiz.winfo_screenheight() - T - 70}")
+        lienzo = tk.Canvas(raiz, width=T, height=T, bg=FONDO, highlightthickness=0, cursor="hand2")
+        lienzo.pack()
+        halo = lienzo.create_oval(0, 0, 0, 0, outline="", fill="#0f2a25")
+        bola = lienzo.create_oval(0, 0, 0, 0, outline="", fill="#3b3b46")
+        lienzo.create_oval(22, 20, 29, 27, outline="", fill="#ffffff")
+        raiz.update_idletasks()
+        # No roba el foco al tocarla (así «escribe aquí» sigue apuntando a tu ventana) ni sale en Alt+Tab
+        u = ctypes.windll.user32
+        u.GetParent.restype = ctypes.c_void_p
+        h = ctypes.c_void_p(u.GetParent(ctypes.c_void_p(raiz.winfo_id())))
+        u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x08000000 | 0x80)
+
+        arrastre = {}
+
+        def pulsar(e):
+            arrastre.update(x=e.x, y=e.y, movido=False)
+
+        def mover(e):
+            if arrastre["movido"] or abs(e.x - arrastre["x"]) + abs(e.y - arrastre["y"]) > 6:
+                arrastre["movido"] = True
+                raiz.geometry(f"+{e.x_root - arrastre['x']}+{e.y_root - arrastre['y']}")
+
+        def menu(e):
+            m = tk.Menu(raiz, tearoff=0)
+            if self.ultimo:
+                m.add_command(label=f"Oí: «{self.ultimo[:60]}»", state="disabled")
+                m.add_separator()
+            m.add_command(label="Activar micrófono" if self.silenciado else "Silenciar micrófono",
+                          command=lambda: self.silenciar(not self.silenciado))
+            m.add_command(label="Cerrar JLG IA", command=lambda: os._exit(0))
+            m.tk_popup(e.x_root, e.y_root)
+
+        lienzo.bind("<ButtonPress-1>", pulsar)
+        lienzo.bind("<B1-Motion>", mover)
+        lienzo.bind("<ButtonRelease-1>", lambda e: None if arrastre.get("movido") else self.clic())
+        lienzo.bind("<Button-3>", menu)
+
+        def animar():
+            activo = self.estado in ("escuchando", "te_escucho", "pensando", "hablando")
+            nivel = self.oido.nivel if self.oido and self.estado in ("escuchando", "te_escucho") else (
+                0.5 + 0.5 * np.sin(time.time() * 6) if activo else 0)
+            c, r = T / 2, 17 + 3 * nivel
+            lienzo.coords(bola, c - r, c - r, c + r, c + r)
+            lienzo.itemconfig(bola, fill=self.COLORES[self.estado])
+            g = r + 3 + 6 * nivel if activo else 0
+            lienzo.coords(halo, c - g, c - g, c + g, c + g)
+            raiz.after(60 if activo else 250, animar)
+
+        animar()
+        threading.Thread(target=self.trabajar, daemon=True).start()
+        raiz.mainloop()
+
+
+if __name__ == "__main__":
+    Asistente().esfera()
