@@ -113,7 +113,7 @@
     .float-panel.mini .fp-video, .float-panel.mini .fp-result, .float-panel.mini .fp-actions { display: none; }
     .fp-actions { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px 0; }
     .fp-result { flex: 1; min-height: 60px; overflow-y: auto; padding: 8px 12px; line-height: 1.5; }
-    .fp-result:empty::before { content: 'Escribe abajo o pulsa un atajo: JLG IA mirará tu pantalla en ese momento.'; color: #6b7280; }
+    .fp-result:empty::before { content: 'Escribe abajo o pulsa un atajo: JLG IA mirará lo que muestras en ese momento.'; color: #6b7280; }
     .fp-result img { max-width: 100%; border-radius: 8px; }
     .fp-result pre { white-space: pre-wrap; font-size: .72rem; }
     .fp-result .img-grid { grid-template-columns: repeat(3, 1fr); }
@@ -527,6 +527,11 @@
       }
     }
 
+    .ver-opciones { display: grid; gap: 10px; }
+    .ver-op { display: grid; grid-template-columns: auto 1fr; column-gap: 14px; row-gap: 3px; align-items: center; text-align: left; padding: 14px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); }
+    .ver-op:hover { border-color: rgb(var(--lime-rgb) / .4); }
+    .ver-op b { font-weight: 600; font-size: 14.5px; }
+    .ver-op small { color: var(--muted); font-size: 13px; }
     .cupido-fila { display: contents; }
     .topbar { height: auto; min-height: 60px; }
     .top-controls { min-width: 0; }
@@ -566,7 +571,9 @@
       .send-btn { width: 42px; height: 42px; }
       .slash-menu { left: 12px; right: 12px; max-height: 45vh; overflow-y: auto; }
       .slash-item { flex-shrink: 0; }
-      .float-panel { max-width: calc(100vw - 24px); right: 12px; }
+      .float-panel { max-width: calc(100vw - 24px); right: 12px; bottom: 150px; max-height: 56dvh; }
+      .fp-video { max-height: 24dvh; }
+      .fp-form textarea { font-size: 16px; }
       .msg.model .md, .msg.user .bubble { overflow-wrap: anywhere; }
       .msg-img { max-width: 100%; }
     }
@@ -809,7 +816,7 @@
           </div>
           <div class="screen-badge" id="screenBadge" hidden>
             <span class="screen-dot"></span>
-            <span>Viendo tu pantalla · se enviará con tu mensaje</span>
+            <span id="screenLabel">Viendo tu pantalla · se enviará con tu mensaje</span>
             <button type="button" class="badge-stop" id="stopScreenBtn">Detener</button>
           </div>
           <div id="remindersContainer" style="display:contents"></div>
@@ -839,7 +846,7 @@
   <!-- ============ Modo pantalla: panel flotante ============ -->
   <div class="float-panel" id="floatPanel" hidden>
     <div class="fp-head" id="fpHead">
-      <span class="fp-dot"></span><b>JLG IA · viendo tu pantalla</b>
+      <span class="fp-dot"></span><b id="fpTitulo">JLG IA · viendo tu pantalla</b>
       <button type="button" class="fp-btn" id="fpPip" title="Ventana flotante encima de todas tus apps">⧉ Flotar</button>
       <button type="button" class="fp-btn" id="fpMini" title="Minimizar">—</button>
       <button type="button" class="fp-btn" id="fpStop" title="Dejar de compartir pantalla">✕</button>
@@ -854,7 +861,7 @@
     </div>
     <div class="fp-result md" id="fpResult"></div>
     <div class="fp-form">
-      <textarea id="fpInput" placeholder="Pregunta sobre tu pantalla…"></textarea>
+      <textarea id="fpInput" placeholder="Pregunta sobre lo que estás mostrando…"></textarea>
       <button type="button" class="fp-send" id="fpSend" title="Enviar">➤</button>
     </div>
   </div>
@@ -875,6 +882,20 @@
     </div>
   </aside>
 </div>
+
+<!-- ============ Mostrar algo a la IA desde el teléfono ============ -->
+<dialog class="modal" id="verModal">
+  <div class="modal-head">
+    <span class="orb orb-sm"></span>
+    <div><h2>Mostrar a JLG IA</h2><p>Los navegadores de teléfono no permiten compartir la pantalla en directo. Puedes hacer esto:</p></div>
+    <button type="button" class="icon-btn" id="verCerrar" title="Cerrar"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <div class="ver-opciones">
+    <button type="button" class="ver-op" id="verCaptura"><span class="card-ic"><svg><use href="#i-file"/></svg></span><b>Subir una captura</b><small>Haz una captura de tu pantalla y elígela aquí</small></button>
+    <button type="button" class="ver-op" id="verCamara"><span class="card-ic"><svg><use href="#i-screen"/></svg></span><b>Cámara en vivo</b><small>Apunta a otra pantalla, un papel o un objeto</small></button>
+  </div>
+  <input type="file" id="capturaInput" accept="image/*" hidden>
+</dialog>
 
 <!-- ============ Modal de memoria ============ -->
 <dialog class="modal" id="memoryModal">
@@ -1429,6 +1450,12 @@ $('#artNewTabBtn').onclick = () => {
 // ---------------------------------------------------------- visión de pantalla
 let screenStream = null;
 let screenVideo = null;
+let usandoCamara = false;
+
+// Chrome para Android puede declarar getDisplayMedia y rechazarlo siempre: por eso también se mira si es un teléfono
+const esMovil = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent)
+  || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const puedeCompartirPantalla = Boolean(navigator.mediaDevices?.getDisplayMedia) && !esMovil;
 
 function estaViendoPantalla() {
   return Boolean(screenStream && screenStream.getVideoTracks().some(t => t.readyState === 'live'));
@@ -1437,19 +1464,37 @@ function estaViendoPantalla() {
 function actualizarUIPantalla() {
   const activa = estaViendoPantalla();
   $('#screenBtn').classList.toggle('active', activa);
-  $('#screenBtn').title = activa ? 'Detener visión de pantalla' : 'Compartir pantalla con JLG IA';
+  $('#screenBtn').title = activa ? (usandoCamara ? 'Detener la cámara' : 'Detener visión de pantalla')
+    : (puedeCompartirPantalla ? 'Compartir pantalla con JLG IA' : 'Mostrar una captura o la cámara a JLG IA');
+  $('#screenLabel').textContent = `Viendo tu ${usandoCamara ? 'cámara' : 'pantalla'} · se enviará con tu mensaje`;
+  $('#fpTitulo').textContent = `JLG IA · viendo tu ${usandoCamara ? 'cámara' : 'pantalla'}`;
   $('#screenBadge').hidden = !activa;
   if (typeof mostrarPanelFlotante === 'function' && window.fpListo) mostrarPanelFlotante(activa);
 }
 
 async function iniciarPantalla() {
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    alert('La captura de pantalla directa solo está disponible en navegadores de computadora.');
+  if (estaViendoPantalla()) return true;
+  if (!puedeCompartirPantalla) {
+    if (!$('#verModal').open) $('#verModal').showModal();
     return false;
   }
-  if (estaViendoPantalla()) return true;
+  return verEnVivo(() => navigator.mediaDevices.getDisplayMedia({ video: { cursor: 'always' }, audio: false }));
+}
+
+async function iniciarCamara() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    mostrarToast('Este navegador no permite usar la cámara.', null, 5000);
+    return;
+  }
+  usandoCamara = true;
+  const ok = await verEnVivo(() => navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1600 } }, audio: false }));
+  if (!ok) mostrarToast('No se pudo abrir la cámara. Revisa el permiso del navegador.', null, 5000);
+}
+
+async function verEnVivo(pedirVideo) {
   try {
-    screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { cursor: 'always' }, audio: false });
+    screenStream = await pedirVideo();
     const track = screenStream.getVideoTracks()[0];
     track.addEventListener('ended', detenerPantalla);
 
@@ -1472,6 +1517,7 @@ async function iniciarPantalla() {
 function detenerPantalla() {
   if (screenStream) { screenStream.getTracks().forEach(t => t.stop()); screenStream = null; }
   if (screenVideo) { screenVideo.srcObject = null; screenVideo = null; }
+  usandoCamara = false;
   actualizarUIPantalla();
 }
 
@@ -1485,7 +1531,7 @@ async function capturarFramePantalla() {
   canvas.width = w; canvas.height = h;
   canvas.getContext('2d').drawImage(screenVideo, 0, 0, w, h);
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
-  return blob ? new File([blob], 'captura-pantalla.jpg', { type: 'image/jpeg' }) : null;
+  return blob ? new File([blob], usandoCamara ? 'foto-camara.jpg' : 'captura-pantalla.jpg', { type: 'image/jpeg' }) : null;
 }
 
 function pideVerPantalla(texto) {
@@ -1512,7 +1558,7 @@ function mostrarPanelFlotante(activa) {
     fpVideo.srcObject = screenStream;
     fpVideo.play().catch(() => {});
     const pos = JSON.parse(localStorage.getItem('jlg-fp-pos') || 'null');
-    if (pos && !floatPanel.classList.contains('in-pip')) {
+    if (pos && !esMovil && !floatPanel.classList.contains('in-pip')) {
       floatPanel.style.left = Math.min(pos.x, innerWidth - 120) + 'px';
       floatPanel.style.top = Math.min(pos.y, innerHeight - 60) + 'px';
       floatPanel.style.right = 'auto'; floatPanel.style.bottom = 'auto';
@@ -1527,7 +1573,8 @@ function mostrarPanelFlotante(activa) {
 function enviarDesdePanel(texto) {
   texto = (texto || '').trim();
   if (!texto || state.busy) return;
-  fpResult.innerHTML = '<p style="color:#9ca3af">Mirando tu pantalla…</p>';
+  if (usandoCamara) texto = texto.replace(/\ben mi pantalla\b/g, 'en la cámara').replace(/\ben pantalla\b/g, 'en la cámara');
+  fpResult.innerHTML = `<p style="color:#9ca3af">Mirando tu ${usandoCamara ? 'cámara' : 'pantalla'}…</p>`;
   input.value = texto;
   enviar();
 }
@@ -1537,6 +1584,7 @@ fpInput.addEventListener('keydown', (e) => {
 });
 floatPanel.querySelectorAll('[data-fp]').forEach(b => b.onclick = () => enviarDesdePanel(b.dataset.fp));
 fpStopBtn.onclick = () => detenerPantalla();
+fpPipBtn.hidden = !('documentPictureInPicture' in window);
 fpMiniBtn.onclick = () => floatPanel.classList.toggle('mini');
 
 // Arrastrar el panel dentro de la página
@@ -1643,6 +1691,16 @@ window.fpListo = true;
 
 $('#screenBtn').onclick = async () => { estaViendoPantalla() ? detenerPantalla() : await iniciarPantalla(); };
 $('#stopScreenBtn').onclick = detenerPantalla;
+$('#verCerrar').onclick = () => $('#verModal').close();
+$('#verCaptura').onclick = () => $('#capturaInput').click();
+$('#capturaInput').onchange = (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  $('#verModal').close();
+  if (f) ponerAdjunto(f);
+};
+$('#verCamara').onclick = () => { $('#verModal').close(); iniciarCamara(); };
+actualizarUIPantalla();
 
 // ---------------------------------------------------------- mensajes
 function scrollAbajo(forzar) {
