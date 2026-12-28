@@ -52,6 +52,7 @@ queda atento, sin navegador ni ventana: solo una esfera en la esquina.
 - Di «Oye JLG» y la orden o la pregunta. Si JLG termina preguntando, contesta sin repetir la frase.
 - Esfera: clic para hablar o callarlo, arrastrar para moverla, clic derecho para silenciar el micrófono o cerrar.
 - «Oye JLG» se reconoce en esta PC. Lo que digas después va a Gemini si hace falta para entenderlo o responder.
+- Arranca con una tarea programada, «JLG IA asistente», para no esperar a los demás programas de inicio.
 - Usa la cuenta administradora de esta PC. No abre ningún puerto. Para quitarlo, `quitar_inicio.bat`; fallos en `asistente.log`.
 
 Órdenes: «abre AutoCAD», «busca mi informe de historia» y luego «abre el dos», «abre descargas», «pon Brave a la izquierda»,
