@@ -2721,6 +2721,8 @@ def chat():
     contenidos = historial_gemini(conv)
     contexto_previo = "\n".join(
         f"{'Usuario' if m.rol == 'user' else 'Asistente'}: {m.contenido[:300]}" for m in conv.mensajes[-4:])
+    # Solo lo que dijo la persona: las respuestas pueden traer texto de internet, que no debe dar órdenes a la PC
+    dichos = [m.contenido for m in conv.mensajes if m.rol == "user" and m.contenido][-3:]
     partes = []
     nombre_adjunto = None
     requiere_vision_binaria = False
@@ -2782,11 +2784,13 @@ def chat():
     if control_local:
         config.system_instruction += (
             "\n\nEstás en la PC del usuario, pero en esta respuesta no puedes actuar sobre ella: "
-            "nunca digas que has abierto, cambiado o hecho algo en el equipo.")
+            "nunca digas que has abierto, cambiado o hecho algo en el equipo. Pero sí sabes abrir webs, programas y archivos: "
+            "si te pide algo así, no digas que no puedes ni que lo haga por su cuenta; di que no entendiste la orden y pide "
+            "que la repita, por ejemplo «busca una canción en YouTube».")
 
     def generar():
         trozos = []
-        acciones = control_pc.interpretar(uid, texto, None if es_offline else pedir_acciones_json) if puede_controlar else []
+        acciones = control_pc.interpretar(uid, texto, None if es_offline else pedir_acciones_json, dichos) if puede_controlar else []
         if control_local and not acciones:
             control_pc.olvidar(uid)  # seguir hablando de otra cosa anula lo que esperaba un «sí»
         if acciones:

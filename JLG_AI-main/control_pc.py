@@ -383,6 +383,60 @@ def escribir(texto, ventana=""):
     return f"⌨️ Escribí el texto en **{t}**. No lo he enviado."
 
 
+# ---------------------------------------------------------------- páginas web
+SITIOS = {  # nombre: (portada, búsqueda)
+    "youtube": ("https://www.youtube.com", "https://www.youtube.com/results?search_query={q}"),
+    "google": ("https://www.google.com", "https://www.google.com/search?q={q}"),
+    "imagenes": ("https://images.google.com", "https://www.google.com/search?tbm=isch&q={q}"),
+    "maps": ("https://www.google.com/maps", "https://www.google.com/maps/search/{q}"),
+    "spotify": ("https://open.spotify.com", "https://open.spotify.com/search/{q}"),
+    "tiktok": ("https://www.tiktok.com", "https://www.tiktok.com/search?q={q}"),
+    "facebook": ("https://www.facebook.com", "https://www.facebook.com/search/top?q={q}"),
+    "instagram": ("https://www.instagram.com", None),
+    "wikipedia": ("https://es.wikipedia.org", "https://es.wikipedia.org/w/index.php?search={q}"),
+    "github": ("https://github.com", "https://github.com/search?q={q}"),
+    "netflix": ("https://www.netflix.com", "https://www.netflix.com/search?q={q}"),
+    "twitch": ("https://www.twitch.tv", "https://www.twitch.tv/search?term={q}"),
+    "gmail": ("https://mail.google.com", None), "drive": ("https://drive.google.com", None),
+    "chatgpt": ("https://chatgpt.com", None), "gemini": ("https://gemini.google.com", None),
+    "canva": ("https://www.canva.com", None), "whatsapp": ("https://web.whatsapp.com", None),
+}
+_OTROS_NOMBRES = {"google maps": "maps", "mapa": "maps", "mapas": "maps", "google imagenes": "imagenes", "yutub": "youtube",
+                  "you tube": "youtube", "navegador": "google", "brave": "google", "chrome": "google", "internet": "google"}
+
+
+def _primer_video(busqueda):
+    """Enlace al primer vídeo, para que suene sin tocar nada. None si YouTube no lo deja ver."""
+    from urllib.parse import quote
+    from urllib.request import Request, urlopen
+    try:
+        url = SITIOS["youtube"][1].format(q=quote(busqueda))
+        with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "es"}), timeout=6) as r:
+            m = re.search(rb'"videoRenderer":\{"videoId":"([\w-]{11})"', r.read(3_000_000))
+        return f"https://www.youtube.com/watch?v={m.group(1).decode()}" if m else None
+    except Exception as e:
+        print(f"⚠️ YouTube: {str(e)[:100]}", flush=True)
+        return None
+
+
+def abrir_web(sitio, busqueda="", reproducir=False):
+    from urllib.parse import quote
+    s, busqueda = _norm(sitio), str(busqueda or "").strip()[:200]
+    s = _OTROS_NOMBRES.get(s, s) or "google"
+    if s not in SITIOS:  # nunca se inventa una dirección: lo desconocido se busca
+        busqueda, s = f"{sitio} {busqueda}".strip(), "google"
+    portada, buscador = SITIOS[s]
+    if not busqueda:
+        os.startfile(portada)
+        return f"🌐 Abriendo **{s.capitalize()}**."
+    if not buscador:
+        os.startfile(portada)
+        return f"🌐 Abrí **{s.capitalize()}**, pero ahí no puedo buscar por ti."
+    video = _primer_video(busqueda) if s == "youtube" and reproducir else None
+    os.startfile(video or buscador.format(q=quote(busqueda)))
+    return f"🎵 Pongo **{busqueda}** en YouTube." if video else f"🔎 Te abrí **{busqueda}** en {s.capitalize()}."
+
+
 # ---------------------------------------------------------------- sonido, brillo y captura
 def _entero(v, minimo, maximo):
     try:
@@ -823,6 +877,7 @@ ACCIONES = {
     "volumen": lambda uid, a: volumen(a.get("nivel"), a.get("cambio")),
     "brillo": lambda uid, a: brillo(a.get("nivel"), a.get("cambio")),
     "captura": lambda uid, a: captura(),
+    "web": lambda uid, a: abrir_web(str(a.get("sitio") or ""), a.get("busqueda"), bool(a.get("reproducir"))),
     "sin_respuesta": lambda uid, a: "⚠️ Gemini no respondió a tiempo y no hice nada. Repítemelo en un momento.",
     "no_permitido": lambda uid, a: NO_PERMITIDO,
     "correo": borrador_correo,
@@ -842,6 +897,7 @@ Acciones (usa solo estas, en el orden en que las pide):
 - {"accion":"escribir","texto":"...","ventana":"..."}  teclear texto en otra ventana. Solo si dice dónde («en Word», «en el bloc de notas», «aquí», «en esta ventana»). ventana vacía = la actual. Si pide redactar algo, redáctalo en texto
 - {"accion":"volumen","nivel":30} o {"accion":"volumen","cambio":-10}
 - {"accion":"brillo","nivel":50} o {"accion":"brillo","cambio":20}
+- {"accion":"web","sitio":"youtube","busqueda":"...","reproducir":false}  abrir una página o buscar en ella. sitio: youtube, google, imagenes, maps, spotify, tiktok, facebook, instagram, wikipedia, github, netflix, twitch, gmail, drive, chatgpt, gemini, canva o el nombre que diga. Úsala si nombra una web, el navegador o una pestaña, o si pide una canción, música o un vídeo (youtube si no dice otro sitio; reproducir true si quiere oírlo o verlo ya). busqueda: solo lo que hay que buscar, corrigiendo nombres mal oídos si es evidente
 - {"accion":"captura"}  captura de pantalla
 - {"accion":"borrar","nombre":"...","numero":null,"es_carpeta":false}  borrar un archivo o carpeta suyos. numero si elige de la última lista
 - {"accion":"mover","nombre":"...","numero":null,"es_carpeta":false,"destino":"documentos"}
@@ -854,14 +910,16 @@ Acciones (usa solo estas, en el orden en que las pide):
 - {"accion":"correo","para":"","asunto":"...","texto":"..."}  redactar un correo
 - {"accion":"no_permitido"}  instalar, desinstalar, formatear, pagar, contraseñas, antivirus, ajustes de seguridad, vaciar la papelera
 Pide UN archivo cada vez; si quiere borrar o mover muchos a la vez, usa buscar_archivo para que elija.
-Si es una pregunta, una charla, algo de internet, o pide que TÚ le escribas o expliques algo en el chat, no es una acción: devuelve lista vacía.
+Si dice «búscalo», «eso» o «ábrelo», mira sus mensajes anteriores para saber de qué habla.
+Si es una pregunta que solo quiere saber algo (noticias, resultados, datos) sin pedir abrir nada, una charla, o pide que TÚ le escribas o expliques algo en el chat, no es una acción: devuelve lista vacía.
 %s
-Usuario: %s
+%sUsuario: %s
 
 Responde JSON: {"acciones":[...]}"""
 
 _PISTAS = re.compile(
-    r"\b(abr\w+|inicia\w*|lanza\w*|ejecuta\w*|busca\w*|encuentra\w*|encontra\w*|donde (esta|deje|guarde)|escrib\w+|teclea\w*|"
+    r"\b(youtube|yutub|google|spotify|netflix|tiktok|navegador|internet|pestan\w+|pagina|web|cancion\w*|musica|videos?|"
+    r"reproduc\w+|escuchar|abr\w+|abre\w*|inicia\w*|lanza\w*|ejecuta\w*|busca\w*|encuentra\w*|encontra\w*|donde (esta|deje|guarde)|escrib\w+|teclea\w*|"
     r"pon\w*|sub\w+|baj\w+|aument\w+|reduc\w+|minimiz\w+|maximiz\w+|ventanas?|escritorio|brillo|volumen|captur\w+|pantallazo|"
     r"muestra\w*|trae\w*|cambia\w*|pasa\w*|cierr\w+|cerrar|borr\w+|elimin\w+|muev\w+|mover|renombr\w+|envia\w*|manda\w*|"
     r"apag\w+|reinici\w+|suspend\w+|bloque\w+|cancel\w+|guard\w+|dile|avisale|mensaje|correo|whatsapp|vaci\w+|quita\w*|instal\w+|desinstal\w+|carpeta|archivo|el (uno|dos|tres|cuatro|cinco|primero|segundo|tercero))\b")
@@ -920,6 +978,28 @@ def _orden_simple(t):
     return None
 
 
+_EN_SITIO = r"(youtube|you tube|google maps|google|spotify|tiktok|wikipedia|netflix|el navegador|brave|chrome)"
+
+
+def _orden_web(texto):
+    """«busca X en YouTube», «pon X en Spotify»: directo, sin esperar a la IA."""
+    t = re.sub(r"^\W*(?:oye\W+)?(?:jlg\W+)?|[\s.!?¡¿]+$", "", texto.strip(), flags=re.I)
+    cortesia = r"(?:por favor,?\s+)?(?:(?:me\s+)?(?:puedes|podr[ií]as)\s+|ay[uú]dame\s+a\s+|quiero\s+(?:que\s+)?(?:me\s+)?)?"
+    verbo = r"(busca|b[uú]scame|buscar|busques|pon|ponme|poner|pongas|mu[eé]strame|mostrar|reproduce|reproducir|abre|[aá]breme|ver|escuchar|o[ií]r)"
+    m = re.fullmatch(cortesia + verbo + r"\s+(.{2,120}?)\s+en\s+" + _EN_SITIO, t, re.I)
+    if m:
+        que, sitio = m.group(2), m.group(3)
+    else:
+        m = re.fullmatch(cortesia + verbo + r"\s+en\s+" + _EN_SITIO + r"\s+(.{2,120})", t, re.I)
+        if not m:
+            return None
+        sitio, que = m.group(2), m.group(3)
+    if re.search(r"\s+y\s+(?:abre|pon|sube|baja|cierra|busca|manda|escribe)\b", que, re.I) or _norm(que) in ("eso", "esto", "lo", "la", "una cancion"):
+        return None
+    suena = not _norm(m.group(1)).startswith(("busc", "busq"))
+    return {"accion": "web", "sitio": re.sub(r"^el\s+", "", sitio, flags=re.I), "busqueda": que, "reproducir": suena}
+
+
 def _orden_doble(texto):
     """«abre X y escribe Y», «abre X y pon el volumen al 20»: también sin IA."""
     m = re.fullmatch(r"\W*(?:oye\s+)?(?:jlg\W+)?(abre\s+.+?),?\s+y\s+(.+?)\W*", texto, re.I | re.S)
@@ -937,7 +1017,7 @@ def _orden_doble(texto):
     return [abrir, segunda] if segunda else []
 
 
-def interpretar(uid, texto, pedir_json=None):
+def interpretar(uid, texto, pedir_json=None, previos=()):
     """Devuelve la lista de acciones que pide el texto (vacía si es una conversación normal)."""
     t = re.sub(r"^(oye|hey|hola|ok)?\s*(jlg|jota ele ge)?\s*(ia)?\s*(por favor\s+)?", "", _norm(texto)).strip()
     if hay_pendiente(uid):
@@ -959,13 +1039,17 @@ def interpretar(uid, texto, pedir_json=None):
         return [simple]
     if m and buscar_programa(m.group(1), 0.9):
         return [{"accion": "abrir_programa", "nombre": m.group(1)}]
+    web = _orden_web(texto)
+    if web:
+        return [web]
     doble = _orden_doble(texto.strip())
     if doble:
         return doble
     if not pedir_json:
         return []
     lista = "\n".join(f"{i}. {os.path.basename(r)}" for i, r in enumerate(_ultimos.get(uid) or [], 1))
-    datos = pedir_json(PROMPT % (f"Última lista de archivos:\n{lista}" if lista else "No hay lista de archivos.", texto[:1500]))
+    datos = pedir_json(PROMPT % (f"Última lista de archivos:\n{lista}" if lista else "No hay lista de archivos.",
+                                "".join(f"Antes dijo: {p[:200]}\n" for p in previos), texto[:1500]))
     if datos is None and re.match(r"(abr|pon|sub|baj|minimi|maximi|escrib|muestra|trae|cierra|borra|apaga|manda|envia)", t):
         return [{"accion": "sin_respuesta"}]
     acciones = datos.get("acciones") if isinstance(datos, dict) else None

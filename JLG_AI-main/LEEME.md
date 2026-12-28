@@ -55,7 +55,7 @@ queda atento, sin navegador ni ventana: solo una esfera en la esquina.
 - Arranca con una tarea programada, «JLG IA asistente», para no esperar a los demás programas de inicio.
 - Usa la cuenta administradora de esta PC. No abre ningún puerto. Para quitarlo, `quitar_inicio.bat`; fallos en `asistente.log`.
 
-Órdenes: «abre AutoCAD», «busca mi informe de historia» y luego «abre el dos», «abre descargas», «pon Brave a la izquierda»,
+Órdenes: «pon una canción de… en YouTube», «busca… en Google», «abre AutoCAD», «busca mi informe de historia» y luego «abre el dos», «abre descargas», «pon Brave a la izquierda»,
 «minimiza todo», «brillo al 40», «volumen al 20», «haz una captura», «recuérdame en 10 minutos…»,
 «abre el bloc de notas y escribe comprar pan». Al escribir nunca pulsa enviar.
 

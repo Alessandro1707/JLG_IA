@@ -6,12 +6,15 @@ Lo único visible es una esfera: clic para hablar o callarlo, clic derecho para 
 """
 import asyncio
 import ctypes
+import hashlib
 import io
 import json
+import math
 import os
 import queue
 import random
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,6 +23,7 @@ import time
 import unicodedata
 import wave
 from collections import deque
+from concurrent.futures import Future
 from datetime import datetime
 from urllib.parse import unquote
 
@@ -33,14 +37,22 @@ if __name__ == "__main__":  # uno solo a la vez, y antes de tocar el registro de
         sys.exit(0)
 if sys.stdout is None or sys.executable.lower().endswith("pythonw.exe"):
     sys.stdout = sys.stderr = open("asistente.log", "w", encoding="utf-8", buffering=1)
+    print(f"{datetime.now():%d/%m %H:%M:%S} abierto")
 os.environ["ENABLE_LOCAL_APPS"] = "1"
 
-import numpy as np  # noqa: E402
-import sounddevice as sd  # noqa: E402
-import vosk  # noqa: E402
+np = sd = vosk = None  # se cargan después de saludar: al encender la PC tardan mucho
+
+
+def cargar_audio():
+    global np, sd, vosk
+    import numpy
+    import sounddevice
+    import vosk as reconocedor
+    np, sd, vosk = numpy, sounddevice, reconocedor
 
 MODELO = os.path.join(BASE, "modelos_voz", "vosk-model-small-es-0.42")
 RECORDATORIOS = os.path.join(BASE, "recordatorios_asistente.json")
+FRASES = os.path.join(BASE, "voz_guardada")  # frases fijas ya habladas: suenan al instante y sin red
 VOZ = os.getenv("JLG_VOZ", "es-PE-CamilaNeural")
 HZ = 16000
 BLOQUE = HZ // 10  # 100 ms
@@ -166,6 +178,18 @@ class Oido:
 
 
 # ---------------------------------------------------------------- voz
+async def sintetizar(texto, voz):
+    import edge_tts
+    for intento in range(3):
+        try:
+            partes = [c["data"] async for c in edge_tts.Communicate(texto, voz).stream() if c["type"] == "audio"]
+            return b"".join(partes)
+        except Exception:
+            if intento == 2:
+                raise
+            await asyncio.sleep(1.5)  # recién encendida, la red puede tardar un poco
+
+
 def para_leer(texto):
     t = re.sub(r"\n+---\n\*\*Fuentes:.*", "", texto, flags=re.S)
     t = re.sub(r"^(?:🔎|🌐|📊|🎨) \*[^\n]*\*\s*$", "", t, flags=re.M)
@@ -185,12 +209,39 @@ def para_leer(texto):
 class Voz:
     def __init__(self, sintetizar):
         self.sintetizar, self.parar, self.candado = sintetizar, threading.Event(), threading.Lock()
-        self.hablando = False
+        self.hablando = self.primera_vez = False
 
     def callar(self):
         self.parar.set()
 
-    def decir(self, texto):
+    def _audio(self, texto, fija=False):
+        ruta = os.path.join(FRASES, hashlib.sha1(f"{VOZ}|{texto}".encode()).hexdigest()[:16] + ".mp3")
+        if fija and os.path.isfile(ruta):
+            with open(ruta, "rb") as f:
+                return f.read()
+        mp3 = asyncio.run(asyncio.wait_for(self.sintetizar(texto, VOZ), 15))
+        if not mp3:
+            raise RuntimeError("sin audio")
+        if fija:
+            os.makedirs(FRASES, exist_ok=True)
+            with open(ruta + ".tmp", "wb") as f:
+                f.write(mp3)
+            os.replace(ruta + ".tmp", ruta)
+        return mp3
+
+    def preparar(self, texto):
+        """Pide la voz en segundo plano. Devuelve un futuro que se pasa a decir()."""
+        futuro = Future()
+
+        def pedir():
+            try:
+                futuro.set_result(self._audio(para_leer(texto)))
+            except Exception as e:
+                futuro.set_exception(e)
+        threading.Thread(target=pedir, daemon=True).start()
+        return futuro
+
+    def decir(self, texto, fija=False, preparado=None):
         """Habla y espera a terminar. Devuelve False si lo interrumpieron."""
         texto = para_leer(texto)
         if not texto:
@@ -200,10 +251,7 @@ class Voz:
             self.hablando = True
             try:
                 try:
-                    mp3 = asyncio.run(asyncio.wait_for(self.sintetizar(texto, VOZ), 12))
-                    if not mp3:
-                        raise RuntimeError("sin audio")
-                    self._reproducir(mp3)
+                    self._reproducir(preparado.result() if preparado else self._audio(texto, fija))
                 except Exception as e:
                     print(f"Voz neuronal no disponible: {str(e)[:100]}")
                     self._voz_windows(texto)
@@ -227,6 +275,9 @@ class Voz:
             orden(f'open "{ruta}" type mpegvideo alias jlg')
             try:
                 orden("play jlg")
+                if not self.primera_vez:
+                    self.primera_vez = True
+                    print(f"{datetime.now():%d/%m %H:%M:%S} primer sonido del saludo")
                 while orden("status jlg mode") == "playing" and not self.parar.wait(0.05):
                     pass
             finally:
@@ -254,12 +305,38 @@ class Voz:
 class Cerebro:
     """Usa el chat de la app dentro de este mismo programa: sin servidor ni contraseña."""
 
-    def __init__(self, modelo_vosk):
+    def __init__(self, modelo_vosk=None):
+        self.conv = self.uid = None
+        self.candado = threading.Lock()
+        self.nombre = self._nombre_rapido()
+        try:
+            with open(RECORDATORIOS, encoding="utf-8") as f:
+                self.recordatorios = json.load(f)
+        except (OSError, ValueError):
+            self.recordatorios = []
+        if modelo_vosk:
+            self.cargar(modelo_vosk)
+
+    @staticmethod
+    def _nombre_rapido():
+        """El nombre para saludar, sin cargar la app. Vacío si la base de datos no es la de esta PC."""
+        try:
+            from dotenv import dotenv_values
+            if os.getenv("DATABASE_URL") or dotenv_values("api.env").get("DATABASE_URL"):
+                return ""
+            con = sqlite3.connect("file:asistente.db?mode=ro", uri=True)
+            try:
+                fila = con.execute("SELECT nombre FROM usuarios WHERE es_admin ORDER BY id LIMIT 1").fetchone()
+            finally:
+                con.close()
+            return fila[0].split(" ")[0].capitalize() if fila else ""
+        except Exception:
+            return ""
+
+    def cargar(self, modelo_vosk):
         import app as servidor
         import control_pc
         self.s, self.pc, self.vosk = servidor, control_pc, modelo_vosk
-        self.conv, self.ultimo = None, ""
-        self.candado = threading.Lock()
         with servidor.app.app_context():
             u = servidor.Usuario.query.filter_by(es_admin=True).first()
             self.uid = u.id if u else None
@@ -267,11 +344,6 @@ class Cerebro:
         self.cliente = servidor.app.test_client()
         with self.cliente.session_transaction() as ses:
             ses["uid"] = self.uid
-        try:
-            with open(RECORDATORIOS, encoding="utf-8") as f:
-                self.recordatorios = json.load(f)
-        except (OSError, ValueError):
-            self.recordatorios = []
 
     def _guardar(self):
         with open(RECORDATORIOS, "w", encoding="utf-8") as f:
@@ -297,11 +369,11 @@ class Cerebro:
         return ya
 
     def saludo(self):
+        """(lo que se repite cada día, lo que cambia)"""
         d = datetime.now()
         hola = "Buenos días" if d.hour < 12 else "Buenas tardes" if d.hour < 19 else "Buenas noches"
         hora = d.hour % 12 or 12
-        partes = [f"{hola}, {self.nombre}.",
-                  f"{'Es la' if hora == 1 else 'Son las'} {hora}{f' y {d.minute}' if d.minute else ' en punto'} "
+        partes = [f"{'Es la' if hora == 1 else 'Son las'} {hora}{f' y {d.minute}' if d.minute else ' en punto'} "
                   f"del {DIAS[d.weekday()]} {d.day} de {MESES[d.month - 1]}."]
 
         def lista(rs):
@@ -315,7 +387,7 @@ class Cerebro:
         hoy = sorted((r for r in self.recordatorios if r["vence"] <= fin), key=lambda r: r["vence"])
         partes.append(f"Para hoy tienes {'un pendiente' if len(hoy) == 1 else f'{len(hoy)} pendientes'}: {lista(hoy)}."
                       if hoy else "No tienes pendientes para hoy.")
-        return " ".join(partes + ["¿En qué te ayudo?"])
+        return f"{hola}, {self.nombre}.", " ".join(partes)
 
     def transcribir(self, pcm):
         rec = vosk.KaldiRecognizer(self.vosk, HZ)
@@ -442,13 +514,13 @@ class Asistente:
             t = np.linspace(0, 0.14, int(HZ * 0.14), False)
             sd.play((np.sin(2 * np.pi * 880 * t) * np.hanning(len(t)) * 3500).astype(np.int16), HZ)
 
-    def decir(self, texto):
+    def decir(self, texto, **opciones):
         self.poner("hablando")
-        seguido = self.voz.decir(texto)
+        seguido = self.voz.decir(texto, **opciones)
         if self.estado == "hablando":
-            self.poner("silenciado" if self.silenciado else "espera")
+            self.poner("silenciado" if self.silenciado else "espera" if self.oido else "iniciando")
         # Si termina preguntando, se puede contestar sin repetir «Oye JLG»
-        if seguido and not self.silenciado and re.search(r"(\?|dime cu[aá]l[^.\n]*[.»]*)\s*$", para_leer(texto), re.I):
+        if seguido and self.oido and not self.silenciado and re.search(r"(\?|dime cu[aá]l[^.\n]*[.»]*)\s*$", para_leer(texto), re.I):
             time.sleep(0.25)
             if self.cerebro.pc.espera_numero(self.cerebro.uid):
                 self.oido.escuchar(12, 25)  # al dictar un número se hacen pausas
@@ -484,13 +556,32 @@ class Asistente:
         try:
             if not os.path.isdir(MODELO):
                 raise RuntimeError("falta el modelo de voz: ejecuta activar_inicio.bat")
+            self.voz, cerebro = Voz(sintetizar), Cerebro()
+            saludo = None
+            if cerebro.nombre:
+                hola, resto = cerebro.saludo()
+                preparado = self.voz.preparar(resto)
+
+                def saludar():
+                    if self.voz.decir(hola, fija=True):
+                        self.decir(resto, preparado=preparado)
+                self.poner("hablando")
+                saludo = threading.Thread(target=saludar, daemon=True)
+                saludo.start()
+                try:
+                    preparado.exception(25)  # lo pesado se carga cuando la voz ya está lista, para no frenarla
+                except TimeoutError:
+                    pass
+            cargar_audio()
             vosk.SetLogLevel(-1)
             modelo = vosk.Model(MODELO)
-            self.cerebro = Cerebro(modelo)
-            self.voz = Voz(self.cerebro.s._sintetizar_edge_tts)
+            cerebro.cargar(modelo)
+            self.cerebro = cerebro
             if self.cerebro.uid is None:
                 self.voz.decir("Todavía no hay ninguna cuenta en esta computadora. Crea la tuya abriendo iniciar punto bat.")
                 return
+            if saludo:
+                saludo.join()
             self.oido = Oido(modelo, lambda pcm: self.cola.put(("orden", pcm)), self.poner, self.voz.callar)
         except Exception as e:
             print(f"No pude arrancar: {e}")
@@ -498,7 +589,10 @@ class Asistente:
             os._exit(1)
         threading.Thread(target=self.microfono, daemon=True).start()
         threading.Thread(target=self.avisos, daemon=True).start()
-        self.cola.put(("decir", self.cerebro.saludo()))
+        if not saludo:
+            self.decir(" ".join(cerebro.saludo()))
+        print(f"{datetime.now():%d/%m %H:%M:%S} listo para escuchar")
+        self.decir("Ya te escucho. ¿En qué te ayudo?", fija=True)
         while True:
             tipo, dato = self.cola.get()
             try:
@@ -606,7 +700,7 @@ class Asistente:
         def animar():
             activo = self.estado in ("escuchando", "te_escucho", "pensando", "hablando")
             nivel = self.oido.nivel if self.oido and self.estado in ("escuchando", "te_escucho") else (
-                0.5 + 0.5 * np.sin(time.time() * 6) if activo else 0)
+                0.5 + 0.5 * math.sin(time.time() * 6) if activo else 0)
             c, r = T / 2, 17 + 3 * nivel
             lienzo.coords(bola, c - r, c - r, c + r, c + r)
             lienzo.itemconfig(bola, fill=self.COLORES[self.estado])
