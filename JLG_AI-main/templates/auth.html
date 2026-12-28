@@ -28,11 +28,20 @@
     <section class="auth-side">
       <main class="auth-card">
         <div class="brand"><span class="orb orb-sm"></span><span class="brand-name">JLG<em>IA</em></span></div>
-        <h1>{{ 'Crea tu cuenta' if modo == 'registro' else 'Bienvenido de nuevo' }}</h1>
-        <p class="sub">{{ 'Solo toma un momento.' if modo == 'registro' else 'Entra para seguir donde lo dejaste.' }}</p>
+        <h1>{{ {'registro': 'Crea tu cuenta', 'verificar': 'Revisa tu correo'}.get(modo, 'Bienvenido de nuevo') }}</h1>
+        <p class="sub">{% if modo == 'verificar' %}Enviamos un código de 6 cifras a <b>{{ email }}</b>. Si no lo ves, mira en spam.{% else %}{{ 'Solo toma un momento.' if modo == 'registro' else 'Entra para seguir donde lo dejaste.' }}{% endif %}</p>
 
         {% if error %}<div class="auth-error">{{ error }}</div>{% endif %}
 
+        {% if modo == 'verificar' %}
+        {% if aviso %}<p class="sub" role="status">{{ aviso }}</p>{% endif %}
+        <form method="post" class="auth-form">
+          <label>Código<input name="codigo" required inputmode="numeric" autocomplete="one-time-code" maxlength="9" pattern="[0-9 ]{6,9}" title="6 cifras" autofocus placeholder="000000" style="font-size:22px; letter-spacing:.3em; text-align:center"></label>
+          <button type="submit" class="btn-primary">Confirmar</button>
+        </form>
+        <form method="post" class="auth-switch"><button type="submit" name="reenviar" value="1" style="color:var(--lime)">Enviar otro código</button></form>
+        <p class="auth-switch"><a href="{{ url_for('registro') }}">Cambiar el correo</a></p>
+        {% else %}
         <form method="post" class="auth-form" action="{{ url_for('registro') if modo == 'registro' else url_for('login') }}">
           {% if modo == 'registro' %}
           <label>Nombre<input name="nombre" required maxlength="80" autocomplete="name" value="{{ request.form.nombre or '' }}" placeholder="¿Cómo te llamas?"></label>
@@ -41,12 +50,15 @@
           <label>Contraseña<input name="password" type="password" required minlength="{{ 8 if modo == 'registro' else 1 }}" autocomplete="{{ 'new-password' if modo == 'registro' else 'current-password' }}" placeholder="{{ 'Mínimo 8 caracteres' if modo == 'registro' else '••••••••' }}"></label>
           <button type="submit" class="btn-primary">{{ 'Crear cuenta' if modo == 'registro' else 'Entrar' }}</button>
         </form>
+        {% endif %}
+        {% if modo == 'registro' %}<p class="auth-switch">Al crear tu cuenta aceptas la <a href="{{ url_for('privacidad') }}">política de privacidad</a> y confirmas que tienes 18 años o más.</p>{% endif %}
 
         {% if modo == 'login' and registro_abierto %}
           <p class="auth-switch">¿No tienes cuenta? <a href="{{ url_for('registro') }}">Regístrate</a></p>
         {% elif modo == 'registro' %}
           <p class="auth-switch">¿Ya tienes cuenta? <a href="{{ url_for('login') }}">Inicia sesión</a></p>
         {% endif %}
+        {% if modo == 'login' %}<p class="auth-switch"><a href="{{ url_for('privacidad') }}">Privacidad</a></p>{% endif %}
       </main>
     </section>
   </div>

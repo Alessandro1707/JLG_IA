@@ -1,6 +1,8 @@
 """JLG AI — asistente completo con Gemini/DeepSeek/Grok, Modo Local Offline (Ollama), Agente de Código, archivos, gráficos, web, memoria y voz."""
 import asyncio
 import base64
+import hashlib
+import hmac
 import csv
 import difflib
 import html
@@ -15,6 +17,7 @@ import subprocess
 import threading
 import time
 import unicodedata
+from datetime import timedelta
 from functools import wraps
 from html.parser import HTMLParser
 from urllib.error import HTTPError
@@ -58,7 +61,11 @@ except ImportError:
     edge_tts = None
 
 import control_pc
-from database import (Conversacion, Mensaje, Recuerdo, Usuario, ahora, db,
+from sqlalchemy.exc import IntegrityError
+
+from werkzeug.security import generate_password_hash
+
+from database import (Conversacion, Mensaje, Recuerdo, RegistroPendiente, Reporte, Uso, Usuario, ahora, db,
                       importar_historial_antiguo, init_db)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -84,6 +91,7 @@ SISTEMA = platform.system()
 APPS_LOCALES = os.getenv("ENABLE_LOCAL_APPS", "0") == "1" and SISTEMA in ("Windows", "Darwin", "Linux")
 REGISTRO_ABIERTO = os.getenv("ALLOW_REGISTRATION", "1") == "1"
 MODELO_MEMORIA = os.getenv("GEMINI_MEMORY_MODEL", "gemini-3.5-flash-lite")
+LIMITE_DIARIO = int(os.getenv("LIMITE_DIARIO") or 40)  # mensajes por persona y día; la cuenta admin no tiene
 MAX_HISTORIAL = 30
 MAX_RECUERDOS = 100
 MAX_ARCHIVO_MB = 50
@@ -180,7 +188,7 @@ def robots():
 
 @app.get("/sitemap.xml")
 def sitemap():
-    paginas = ["/login"] + (["/registro"] if REGISTRO_ABIERTO else [])
+    paginas = ["/login"] + (["/registro"] if REGISTRO_ABIERTO else []) + ["/privacidad"]
     urls = "".join(f"<url><loc>{html.escape(url_publica() + p)}</loc></url>" for p in paginas)
     return Response('<?xml version="1.0" encoding="UTF-8"?>\n'
                     f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n',
@@ -189,21 +197,22 @@ def sitemap():
 
 @app.get("/manifest.webmanifest")
 def manifiesto():
-    return jsonify({
-        "name": "JLG AI · Asistente Personal",
-        "short_name": "JLG AI",
+    iconos = [{"src": f"/static/icons/icon-{t}.png", "sizes": f"{t}x{t}", "type": "image/png", "purpose": uso}
+              for t in (192, 512) for uso in ("any", "maskable")]
+    return Response(json.dumps({
+        "id": "/",
+        "name": "JLG IA · Asistente personal",
+        "short_name": "JLG IA",
+        "description": "Asistente personal con IA en español: chat, voz, memoria, imágenes y documentos.",
+        "lang": "es",
         "start_url": "/",
+        "scope": "/",
         "display": "standalone",
         "background_color": "#07070a",
         "theme_color": "#07070a",
-        "icons": [
-            {
-                "src": "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='45' fill='%2336e0b4'/></svg>",
-                "sizes": "192x192",
-                "type": "image/svg+xml",
-            }
-        ],
-    })
+        "icons": iconos,
+    }, ensure_ascii=False), mimetype="application/manifest+json")
+
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -223,6 +232,97 @@ def login():
     return render_template("auth.html", modo="login", error=error, registro_abierto=REGISTRO_ABIERTO)
 
 
+# ---------- registro con verificación de correo
+# Render gratis bloquea SMTP, así que se envía por la API web de Brevo. Sin clave, el registro no verifica.
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
+CORREO_REMITENTE = os.getenv("CORREO_REMITENTE", "").strip()
+VERIFICAR_CORREO = bool(BREVO_API_KEY and CORREO_REMITENTE)
+MAX_CORREOS_DIA = 250  # Brevo gratis permite 300
+CODIGO_VALIDO_S, REENVIO_S, MAX_INTENTOS, MAX_ENVIOS = 15 * 60, 60, 5, 4
+CORREOS_TEMPORALES = {
+    "mailinator.com", "guerrillamail.com", "guerrillamail.net", "sharklasers.com", "10minutemail.com", "10minutemail.net",
+    "temp-mail.org", "tempmail.com", "temp-mail.io", "tempmailo.com", "yopmail.com", "yopmail.net", "trashmail.com",
+    "getnada.com", "dispostable.com", "maildrop.cc", "throwawaymail.com", "fakeinbox.com", "mohmal.com", "emailondeck.com",
+    "moakt.com", "mintemail.com", "mailnesia.com", "spamgourmet.com", "tempr.email", "discard.email",
+}
+_correos_dia = {"dia": "", "total": 0}
+_candado_correos = threading.Lock()
+
+
+def correo_canonico(email):
+    """ana.lopez+2@gmail.com y analopez@gmail.com llegan al mismo buzón: cuentan como el mismo."""
+    usuario, _, dominio = email.partition("@")
+    usuario = usuario.split("+")[0]
+    if dominio in ("gmail.com", "googlemail.com"):
+        usuario, dominio = usuario.replace(".", ""), "gmail.com"
+    return f"{usuario}@{dominio}"
+
+
+def correo_en_uso(email):
+    canonico = correo_canonico(email)
+    return any(correo_canonico(e) == canonico for (e,) in db.session.query(Usuario.email))
+
+
+def hash_codigo(email, codigo):
+    # Incluye el navegador que lo pidió: nadie puede confirmar un alta que empezó otra persona con su correo
+    return hmac.new(app.config["SECRET_KEY"].encode(), f"{email}:{session.get('verificar_id')}:{codigo}".encode(), hashlib.sha256).hexdigest()
+
+
+def enviar_codigo(email, nombre, codigo):
+    with _candado_correos:
+        if _correos_dia["dia"] != dia_actual():
+            _correos_dia.update(dia=dia_actual(), total=0)
+        if _correos_dia["total"] >= MAX_CORREOS_DIA:
+            print("⚠️ Límite diario de correos alcanzado", flush=True)
+            return False
+        _correos_dia["total"] += 1
+    texto = (f"Hola, {nombre}:\n\nTu código para crear tu cuenta en JLG IA es {codigo}\n\nVence en 15 minutos. "
+             "Si no lo pediste, ignora este correo: no se creará ninguna cuenta.")
+    cuerpo = json.dumps({
+        "sender": {"name": "JLG IA", "email": CORREO_REMITENTE},
+        "to": [{"email": email}],
+        "subject": f"{codigo} es tu código de JLG IA",
+        "textContent": texto,
+    }).encode("utf-8")
+    try:
+        with urlopen(Request("https://api.brevo.com/v3/smtp/email", data=cuerpo, method="POST", headers={
+                "api-key": BREVO_API_KEY, "Content-Type": "application/json", "Accept": "application/json"}), timeout=15):
+            return True
+    except HTTPError as e:
+        print(f"⚠️ Brevo {e.code}: {e.read()[:200]!r}", flush=True)
+    except Exception as e:
+        print(f"⚠️ No se pudo enviar el correo: {str(e)[:150]}", flush=True)
+    return False
+
+
+def mandar_codigo_pendiente(p):
+    """Genera y envía un código nuevo. Devuelve un mensaje de error o None."""
+    t = int(time.time())
+    if p.envios and t - p.enviado < REENVIO_S:
+        return f"Espera {REENVIO_S - (t - p.enviado)} segundos para pedir otro código."
+    if p.envios >= MAX_ENVIOS:
+        return "Pediste demasiados códigos. Vuelve a intentarlo dentro de una hora."
+    codigo = f"{secrets.randbelow(10**6):06d}"
+    p.codigo_hash, p.intentos, p.enviado, p.envios = hash_codigo(p.email, codigo), 0, t, p.envios + 1
+    db.session.commit()
+    if not enviar_codigo(p.email, p.nombre, codigo):
+        return "No pudimos enviar el correo. Revisa la dirección o inténtalo más tarde."
+    return None
+
+
+def crear_usuario(nombre, email, password_hash, es_admin):
+    u = Usuario(nombre=nombre, email=email, password_hash=password_hash, es_admin=es_admin)
+    db.session.add(u)
+    db.session.commit()
+    if es_admin:
+        importar_historial_antiguo(u)
+    session.pop("verificar", None)
+    session.pop("verificar_id", None)
+    session.permanent = True
+    session["uid"] = u.id
+    return redirect(url_for("index"))
+
+
 @app.route("/registro", methods=["GET", "POST"])
 def registro():
     hay_usuarios = Usuario.query.first() is not None
@@ -230,32 +330,176 @@ def registro():
         return redirect(url_for("login"))
     error = None
     if request.method == "POST":
-        nombre = request.form.get("nombre", "").strip()
+        nombre = request.form.get("nombre", "").strip()[:80]
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        if not nombre or "@" not in email:
+        if not nombre or len(email) > 120 or not re.fullmatch(r"[^@\s<>,;]+@[a-z0-9-]+(\.[a-z0-9-]+)+", email):
             error = "Escribe tu nombre y un correo válido."
         elif len(password) < 8:
             error = "La contraseña debe tener al menos 8 caracteres."
-        elif Usuario.query.filter_by(email=email).first():
+        elif email.split("@")[1] in CORREOS_TEMPORALES:
+            error = "Usa un correo permanente; los temporales no se admiten."
+        elif correo_en_uso(email):
+            error = "Ya existe una cuenta con ese correo."
+        elif not VERIFICAR_CORREO or not hay_usuarios:
+            return crear_usuario(nombre, email, generate_password_hash(password), not hay_usuarios)
+        else:
+            RegistroPendiente.query.filter(RegistroPendiente.creado < int(time.time()) - 3600).delete()
+            db.session.commit()
+            p = db.session.get(RegistroPendiente, email)
+            if not p:
+                p = RegistroPendiente(email=email, envios=0, enviado=0, intentos=0, codigo_hash="", creado=int(time.time()))
+                db.session.add(p)
+            p.nombre, p.password_hash = nombre, generate_password_hash(password)
+            session["verificar_id"] = secrets.token_hex(16)
+            error = mandar_codigo_pendiente(p)
+            if not error:
+                session["verificar"] = email
+                return redirect(url_for("verificar"))
+            db.session.rollback()
+    return render_template("auth.html", modo="registro", error=error, registro_abierto=True)
+
+
+@app.route("/verificar", methods=["GET", "POST"])
+def verificar():
+    email = session.get("verificar")
+    p = db.session.get(RegistroPendiente, email) if email else None
+    if not p:
+        return redirect(url_for("registro"))
+    error = aviso = None
+    if request.method == "POST" and request.form.get("reenviar"):
+        error = mandar_codigo_pendiente(p)
+        aviso = None if error else "Te enviamos un código nuevo."
+    elif request.method == "POST":
+        codigo = re.sub(r"\D", "", request.form.get("codigo", ""))
+        # Sumar el intento antes de comparar: probar muchos códigos a la vez no se salta el máximo
+        queda = RegistroPendiente.query.filter(
+            RegistroPendiente.email == email, RegistroPendiente.intentos < MAX_INTENTOS).update(
+            {RegistroPendiente.intentos: RegistroPendiente.intentos + 1}, synchronize_session=False)
+        db.session.commit()
+        if not queda:
+            error = "Demasiados intentos. Pide un código nuevo."
+        elif time.time() - p.enviado > CODIGO_VALIDO_S:
+            error = "El código venció. Pide uno nuevo."
+        elif not hmac.compare_digest(p.codigo_hash, hash_codigo(email, codigo)):
+            error = "El código no es correcto."
+        elif correo_en_uso(email):
             error = "Ya existe una cuenta con ese correo."
         else:
-            u = Usuario(nombre=nombre[:80], email=email, es_admin=not hay_usuarios)
-            u.set_password(password)
-            db.session.add(u)
-            db.session.commit()
-            if u.es_admin:
-                importar_historial_antiguo(u)
-            session.permanent = True
-            session["uid"] = u.id
-            return redirect(url_for("index"))
-    return render_template("auth.html", modo="registro", error=error, registro_abierto=True)
+            nombre, clave = p.nombre, p.password_hash
+            db.session.delete(p)
+            try:
+                return crear_usuario(nombre, email, clave, False)
+            except IntegrityError:
+                db.session.rollback()
+                return redirect(url_for("login"))
+    return render_template("auth.html", modo="verificar", error=error, aviso=aviso, email=email, registro_abierto=True)
 
 
 @app.route("/logout")
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+# ---------------------------------------------------------------- privacidad, cuenta, límite y reportes
+def dia_actual():
+    return (ahora() - timedelta(hours=5)).strftime("%Y-%m-%d")  # el día cambia a medianoche de Perú
+
+
+def mensajes_hoy(u):
+    fila = db.session.get(Uso, (u.id, dia_actual()))
+    return fila.mensajes if fila else 0
+
+
+def gastar_mensaje(u):
+    """Suma un mensaje al día. False si ya llegó al límite."""
+    if u.es_admin:
+        return True
+    uid, dia = u.id, dia_actual()
+    if not db.session.get(Uso, (uid, dia)):
+        try:
+            db.session.add(Uso(usuario_id=uid, dia=dia, mensajes=0))
+            db.session.commit()
+        except IntegrityError:  # otro mensaje suyo la creó a la vez
+            db.session.rollback()
+    # Comprobar y sumar en un solo paso: dos mensajes a la vez no pueden pasarse del límite
+    sumado = Uso.query.filter(Uso.usuario_id == uid, Uso.dia == dia, Uso.mensajes < LIMITE_DIARIO).update(
+        {Uso.mensajes: Uso.mensajes + 1}, synchronize_session=False)
+    db.session.commit()
+    return bool(sumado)
+
+
+AVISO_LIMITE = f"Llegaste al límite de {LIMITE_DIARIO} mensajes por hoy. Mañana podrás seguir."
+
+
+@app.get("/privacidad")
+def privacidad():
+    return render_template("cuenta.html", pagina="privacidad", contacto=os.getenv("CONTACTO_EMAIL", "").strip(),
+                           verifica_correo=VERIFICAR_CORREO)
+
+
+@app.route("/cuenta/eliminar", methods=["GET", "POST"])
+def eliminar_cuenta():
+    u, error = usuario_actual(), None
+    if request.method == "POST" and u and not u.es_admin:
+        if u.check_password(request.form.get("password", "")):
+            borrar_archivos_de(u)
+            Uso.query.filter_by(usuario_id=u.id).delete()
+            Reporte.query.filter_by(usuario_id=u.id).delete()
+            db.session.delete(u)  # arrastra chats, mensajes y recuerdos
+            db.session.commit()
+            session.clear()
+            return render_template("cuenta.html", pagina="eliminar", hecho=True)
+        time.sleep(0.5)
+        error = "La contraseña no es correcta."
+    return render_template("cuenta.html", pagina="eliminar", usuario=u, error=error)
+
+
+def borrar_archivos_de(u):
+    for conv in u.conversaciones:
+        for m in conv.mensajes:
+            if m.rol == "user":
+                continue
+            for tipo, nombre in re.findall(r"/api/(imagenes|archivos)/([\w.-]+)", m.contenido):
+                ruta = os.path.join(GENERATED_DIR if tipo == "imagenes" else FILES_DIR, os.path.basename(nombre))
+                if os.path.isfile(ruta):
+                    os.remove(ruta)
+
+
+@app.post("/api/reportar")
+@login_requerido
+def reportar():
+    datos = request.get_json(silent=True) or {}
+    contenido, motivo = str(datos.get("contenido") or "").strip(), str(datos.get("motivo") or "").strip()
+    if not contenido or not motivo:
+        return jsonify({"error": "Falta el motivo."}), 400
+    uid = session["uid"]
+    if Reporte.query.filter(Reporte.usuario_id == uid, Reporte.creado > ahora() - timedelta(days=1)).count() >= 20:
+        return jsonify({"error": "Ya enviaste muchos reportes hoy. Gracias, los revisaremos."}), 429
+    db.session.add(Reporte(usuario_id=uid, motivo=motivo[:300], contenido=contenido[:6000]))
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+@app.get("/reportes")
+@login_requerido
+def ver_reportes():
+    if not usuario_actual().es_admin:
+        abort(404)
+    filas = db.session.query(Reporte, Usuario.email).join(Usuario, Usuario.id == Reporte.usuario_id).order_by(
+        Reporte.id.desc()).limit(200).all()
+    return render_template("cuenta.html", pagina="reportes", reportes=filas)
+
+
+@app.post("/reportes/<int:rid>/revisado")
+@login_requerido
+def resolver_reporte(rid):
+    if not usuario_actual().es_admin:
+        abort(404)
+    Reporte.query.filter_by(id=rid).delete()
+    db.session.commit()
+    return redirect(url_for("ver_reportes"))
 
 
 # ---------------------------------------------------------------- páginas y descargas
@@ -2461,6 +2705,10 @@ def chat():
 
     if not texto and not archivo:
         return jsonify({"error": "No enviaste texto ni archivo."}), 400
+    if cid:
+        conversacion_del_usuario(cid)  # un chat ajeno o borrado no gasta mensajes
+    if not gastar_mensaje(u):
+        return jsonify({"error": AVISO_LIMITE}), 429
 
     if cid:
         conv = conversacion_del_usuario(cid)
@@ -2869,6 +3117,9 @@ def transcribir():
     audio = request.files.get("audio")
     if not audio:
         return jsonify({"error": "Sin audio"}), 400
+    u = usuario_actual()
+    if not u.es_admin and mensajes_hoy(u) >= LIMITE_DIARIO:
+        return jsonify({"error": AVISO_LIMITE}), 429
     try:
         r = generar_simple(
             [types.Part.from_bytes(data=audio.read(), mime_type=audio.mimetype or "audio/webm"),

@@ -94,6 +94,38 @@ class Recuerdo(db.Model):
         return {"id": self.id, "contenido": self.contenido}
 
 
+class RegistroPendiente(db.Model):
+    """Alta a la espera del código enviado al correo. La cuenta no existe hasta confirmarlo."""
+    __tablename__ = "registros_pendientes"
+    email = db.Column(db.String(120), primary_key=True)
+    nombre = db.Column(db.String(80), nullable=False)
+    password_hash = db.Column(db.String(255), nullable=False)
+    codigo_hash = db.Column(db.String(64), nullable=False)
+    intentos = db.Column(db.Integer, default=0, nullable=False)
+    envios = db.Column(db.Integer, default=0, nullable=False)
+    # Segundos desde 1970: se comparan igual en SQLite y en Postgres
+    enviado = db.Column(db.Integer, default=0, nullable=False)
+    creado = db.Column(db.Integer, default=0, nullable=False)
+
+
+class Uso(db.Model):
+    """Mensajes enviados por persona y día. Aparte de los chats, para que borrarlos no reinicie el límite."""
+    __tablename__ = "uso_diario"
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"), primary_key=True)
+    dia = db.Column(db.String(10), primary_key=True)
+    mensajes = db.Column(db.Integer, default=0, nullable=False)
+
+
+class Reporte(db.Model):
+    """Respuestas de la IA que alguien marcó como inadecuadas."""
+    __tablename__ = "reportes"
+    id = db.Column(db.Integer, primary_key=True)
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"), nullable=False, index=True)
+    motivo = db.Column(db.String(300), nullable=False)
+    contenido = db.Column(db.Text, nullable=False)
+    creado = db.Column(db.DateTime(timezone=True), default=ahora)
+
+
 def init_db(app):
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url()
     opciones = {"pool_pre_ping": True}

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#07070a">
+  <title>{{ {'privacidad': 'Política de privacidad', 'eliminar': 'Eliminar cuenta', 'reportes': 'Reportes'}[pagina] }} · JLG IA</title>
+{% include '_iconos.html' %}
+{% if pagina == 'reportes' %}  <meta name="robots" content="noindex">
+{% else %}  <meta name="description" content="{{ 'Qué datos guarda JLG IA, con quién se comparten y cómo borrarlos.' if pagina == 'privacidad' else 'Cómo borrar tu cuenta de JLG IA y todos sus datos.' }}">
+  <link rel="canonical" href="{{ seo.url }}">{% endif %}
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <style>
+    .hoja { max-width: 720px; margin: 0 auto; padding: 32px 20px 60px; line-height: 1.65; }
+    .hoja .volver { display: inline-block; margin-bottom: 22px; font-size: 14px; }
+    .hoja h1 { font-family: var(--display); font-size: clamp(24px, 6vw, 32px); font-weight: 600; line-height: 1.2; }
+    .hoja h2 { font-family: var(--display); font-size: 18px; font-weight: 600; margin: 28px 0 8px; }
+    .hoja p, .hoja li { color: #c9c9d2; font-size: 15.5px; overflow-wrap: anywhere; }
+    .hoja p + p { margin-top: 10px; }
+    .hoja ul { padding-left: 20px; } .hoja li + li { margin-top: 6px; }
+    .hoja a { color: var(--lime); }
+    .hoja .fecha { color: var(--muted); font-size: 14px; margin-top: 6px; }
+    .hoja form { margin-top: 20px; max-width: 380px; }
+    .hoja .peligro { background: var(--coral); color: #16090a; }
+    .reporte { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin-top: 14px; }
+    .reporte pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 14px; color: var(--text); margin: 8px 0; max-height: 260px; overflow: auto; }
+    .reporte form { margin: 0; }
+  </style>
+</head>
+<body class="auth-body">
+<main class="hoja">
+  <a class="volver" href="/">← Volver a JLG IA</a>
+
+{% if pagina == 'privacidad' %}
+  <h1>Política de privacidad</h1>
+  <p class="fecha">Última actualización: 28 de diciembre de 2026</p>
+  <p>JLG IA es un asistente con inteligencia artificial. Aquí explicamos qué datos usa, para qué y cómo puedes borrarlos.
+    La aplicación es para personas de 18 años o más.</p>
+
+  <h2>Qué guardamos</h2>
+  <ul>
+    <li><b>Tu cuenta:</b> nombre, correo y contraseña. La contraseña se guarda cifrada con un método que no permite leerla.</li>
+    <li><b>Tus chats:</b> lo que escribes, las respuestas y el nombre de los archivos que adjuntas.</li>
+    <li><b>Tu memoria:</b> datos que la IA recuerda de ti para personalizar respuestas. Puedes verlos y borrarlos en «Mi memoria».</li>
+    <li><b>Imágenes y documentos que creas</b> con la aplicación, durante un tiempo limitado.</li>
+    <li><b>Uso y reportes:</b> cuántos mensajes envías al día y las respuestas que decides reportar.</li>
+  </ul>
+  <p>El contenido de los archivos, capturas, fotos y audios que envías se usa para responderte y no lo guardamos después.
+    Los recordatorios y tus preferencias de aspecto se guardan solo en tu dispositivo.</p>
+
+  <h2>Con quién se comparte</h2>
+  <p>No vendemos tus datos ni mostramos publicidad. Para funcionar, la aplicación envía lo necesario a estos servicios:</p>
+  <ul>
+    <li><b>Google (Gemini):</b> tus mensajes, parte del chat, tu memoria, tu nombre y lo que adjuntas, para generar las respuestas.
+      Según el plan contratado, Google puede usar ese contenido para mejorar sus productos y personas autorizadas pueden revisarlo.</li>
+    <li><b>DeepSeek o xAI (Grok):</b> lo mismo, solo si eliges ese motor.</li>
+    <li><b>Microsoft:</b> el texto de las respuestas que pides escuchar en voz alta.</li>
+    <li><b>Pollinations:</b> la descripción de las imágenes que pides crear.</li>
+    <li><b>Buscadores y páginas web:</b> la consulta, cuando hace falta buscar en internet, o los enlaces que nos pides leer.</li>
+    <li><b>GitHub:</b> los cambios que pidas, solo si usas el agente de código con tu repositorio.</li>
+    {% if verifica_correo %}<li><b>Brevo:</b> tu nombre y tu correo, para enviarte el código al registrarte.</li>{% endif %}
+    <li><b>Render y el proveedor de la base de datos:</b> alojan la aplicación y los datos guardados.</li>
+    <li><b>Tu navegador:</b> si dictas por voz, puede enviar el audio a su propio servicio de reconocimiento.</li>
+  </ul>
+  <p><b>No escribas contraseñas, datos bancarios, médicos ni información delicada tuya o de otras personas.</b></p>
+
+  <h2>Permisos</h2>
+  <p>El micrófono, la cámara, la pantalla y las notificaciones se usan solo cuando los activas. Puedes retirar el permiso en tu navegador o teléfono.</p>
+
+  <h2>Cuánto tiempo y cómo borrarlo</h2>
+  <p>Guardamos tus datos mientras tengas la cuenta. Puedes borrar chats y recuerdos cuando quieras, o
+    <a href="{{ url_for('eliminar_cuenta') }}">eliminar tu cuenta y todos sus datos</a>. El borrado es inmediato en la aplicación;
+    las copias de seguridad del proveedor de la base de datos pueden tardar más en desaparecer.</p>
+
+  <h2>Respuestas de la IA</h2>
+  <p>La IA puede equivocarse u ofrecer contenido inadecuado. Usa el botón <b>Reportar</b> debajo de cada respuesta y lo revisaremos.</p>
+
+  <h2>Contacto</h2>
+  <p>{% if contacto %}Para cualquier duda sobre tus datos: <a href="mailto:{{ contacto }}">{{ contacto }}</a>.
+    {% else %}Para cualquier duda sobre tus datos, usa el botón Reportar dentro de la aplicación.{% endif %}
+    Si cambiamos esta política, actualizaremos la fecha de arriba.</p>
+
+{% elif pagina == 'eliminar' %}
+  <h1>Eliminar cuenta</h1>
+  {% if hecho %}
+  <p>Tu cuenta de JLG IA y todos sus datos se han borrado.</p>
+  {% else %}
+  <p>Se borrarán para siempre tu cuenta, tus chats, tu memoria, las imágenes y documentos que creaste y tus reportes. No se puede deshacer.</p>
+    {% if not usuario %}
+  <h2>Cómo hacerlo</h2>
+  <ul><li><a href="{{ url_for('login') }}">Inicia sesión</a> en JLG IA.</li>
+    <li>Abre el menú lateral y toca <b>Privacidad y cuenta</b>, o vuelve a esta página.</li>
+    <li>Escribe tu contraseña y confirma.</li></ul>
+    {% elif usuario.es_admin %}
+  <p><b>Esta es la cuenta administradora</b> y no se puede eliminar desde aquí, porque la aplicación se quedaría sin responsable.</p>
+    {% else %}
+  {% if error %}<div class="auth-error" style="margin-top:16px">{{ error }}</div>{% endif %}
+  <form method="post" class="auth-form">
+    <label>Contraseña de {{ usuario.email }}<input name="password" type="password" required autocomplete="current-password"></label>
+    <button type="submit" class="btn-primary peligro">Eliminar mi cuenta para siempre</button>
+  </form>
+    {% endif %}
+  <p style="margin-top:24px"><a href="{{ url_for('privacidad') }}">Política de privacidad</a></p>
+  {% endif %}
+
+{% else %}
+  <h1>Reportes</h1>
+  <p class="fecha">Respuestas que los usuarios marcaron como inadecuadas.</p>
+  {% for r, correo in reportes %}
+  <div class="reporte">
+    <small>{{ r.creado.strftime('%d/%m/%Y %H:%M') }} UTC · {{ correo }} · <b>{{ r.motivo }}</b></small>
+    <pre>{{ r.contenido }}</pre>
+    <form method="post" action="{{ url_for('resolver_reporte', rid=r.id) }}"><button class="btn-primary" type="submit">Marcar como revisado</button></form>
+  </div>
+  {% else %}<p style="margin-top:18px">No hay reportes pendientes.</p>{% endfor %}
+{% endif %}
+</main>
+</body>
+</html>
