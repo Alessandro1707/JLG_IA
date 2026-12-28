@@ -2432,7 +2432,7 @@ def intentar_abrir_app(u, mensaje):
         r"^(?:por favor\s+)?(?:puedes\s+|podrias\s+)?(?:cierra|cerrar|termina|finaliza)\s+(?:la\s+|el\s+|app\s+|aplicacion\s+)*(.+)$",
         m_limpio,
     )
-    if m_cerrar:
+    if m_cerrar and not en_esta_pc(u):  # en esta PC lo cierra control_pc, que pide confirmación y no fuerza
         obj = m_cerrar.group(1).strip()
         obj_alias = ALIAS.get(obj, obj)
         if obj_alias in PROCESOS_CERRAR:
@@ -2785,6 +2785,8 @@ def chat():
     def generar():
         trozos = []
         acciones = control_pc.interpretar(uid, texto, None if es_offline else pedir_acciones_json) if puede_controlar else []
+        if control_local and not acciones:
+            control_pc.olvidar(uid)  # seguir hablando de otra cosa anula lo que esperaba un «sí»
         if acciones:
             hecho = control_pc.ejecutar(uid, acciones)
             trozos.append(hecho)

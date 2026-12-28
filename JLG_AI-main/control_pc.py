@@ -1,8 +1,8 @@
-"""Control de esta PC por voz o texto (Windows): solo órdenes sin riesgo.
+"""Control de esta PC por voz o texto (Windows).
 
 La IA únicamente traduce la frase a acciones de la lista ACCIONES; quien decide qué se puede
-ejecutar es este archivo. Borrar, mover, enviar, cerrar y apagar no están aquí a propósito:
-necesitan confirmación.
+ejecutar es este archivo. Borrar, mover, enviar, cerrar y apagar solo se preparan: se hacen cuando la
+persona responde «sí», y esa respuesta la reconoce este archivo, nunca la IA.
 """
 import ctypes
 import difflib
@@ -246,6 +246,8 @@ if DISPONIBLE:
     class _INPUT(ctypes.Structure):
         _fields_ = [("type", wintypes.DWORD), ("u", _UNION)]
 
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
 
 
@@ -431,9 +433,301 @@ def captura():
     return f"📸 Guardé la captura en Imágenes, en la carpeta **Capturas JLG IA** ({nombre})."
 
 
+# ---------------------------------------------------------------- órdenes delicadas: solo tras un «sí»
+# preparar_*() no toca nada: devuelve (lo que se va a hacer, función que lo hace). La función queda
+# guardada con los datos ya resueltos y solo la ejecuta un «sí» de la persona. La IA no puede darlo.
+SEGUNDOS_PARA_CONFIRMAR = 45
+_pendientes = {}  # uid -> (vence, [(descripción, función)])
+_apagado = {"n": 0, "que": None}
+CONTACTOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contactos_asistente.json")
+_SI = re.compile(r"(si|si si|si hazlo|si por favor|si confirmo|si claro|si dale|si envialo|si borralo|si cierralo|si apagala|"
+                 r"confirmo|confirmar|confirmado|dale|hazlo|adelante|claro|claro que si|de acuerdo|correcto)")
+_NO = re.compile(r"(no|no no|no gracias|mejor no|no lo hagas|cancela|cancelar|cancelalo|olvidalo|dejalo|detente|espera|para)")
+
+
+def olvidar(uid):
+    _pendientes.pop(uid, None)
+
+
+def hay_pendiente(uid):
+    p = _pendientes.get(uid)
+    if p and p[0] < time.time():
+        olvidar(uid)
+        p = None
+    return bool(p)
+
+
+def es_si(texto):
+    return bool(_SI.fullmatch(_norm(texto)))
+
+
+def es_no(texto):
+    return bool(_NO.fullmatch(_norm(texto)))
+
+
+def confirmar(uid):
+    if not hay_pendiente(uid):
+        return "No tengo nada pendiente de confirmar."
+    _, tareas = _pendientes.pop(uid)
+    respuestas = []
+    for descripcion, hacer in tareas:
+        try:
+            respuestas.append(hacer())
+        except Exception as e:
+            print(f"⚠️ {descripcion[:60]}: {str(e)[:150]}", flush=True)
+            respuestas.append(f"⚠️ No pude: {descripcion}.")
+    return "\n\n".join(respuestas)
+
+
+def cancelar(uid):
+    habia = hay_pendiente(uid)
+    olvidar(uid)
+    if _apagado["que"]:
+        que, _apagado["que"] = _apagado["que"], None
+        _apagado["n"] += 1
+        return f"👍 Cancelado, no voy a {que}."
+    return "👍 Cancelado, no hice nada." if habia else "No había nada que cancelar."
+
+
+def _ruta_segura(ruta):
+    """Dentro de tus carpetas, y nunca una de esas carpetas entera."""
+    real = os.path.normcase(os.path.realpath(ruta))
+    raices = [os.path.normcase(os.path.realpath(r)) for r in carpetas_usuario().values()]
+    return real not in raices and any(real.startswith(r + os.sep) for r in raices)
+
+
+def _elegir(uid, a, verbo):
+    """Encuentra el único archivo al que se refiere, o devuelve la pregunta para aclararlo."""
+    n = _entero(a.get("numero"), 1, 99)
+    if n:
+        rutas = _ultimos.get(uid) or []
+        if n > len(rutas):
+            return None, "⚠️ No tengo ese número en la última búsqueda."
+        ruta = rutas[n - 1]
+    else:
+        nombre = str(a.get("nombre") or "")[:100]
+        carpeta = bool(a.get("es_carpeta"))
+        hallados = buscar_archivos(nombre, a.get("tipo"), carpetas=carpeta) if _norm(nombre) else []
+        if not hallados:
+            return None, f"🔎 No encontré {'la carpeta' if carpeta else 'el archivo'} **{nombre}** en tus carpetas."
+        if len(hallados) > 1 and hallados[0][0] - hallados[1][0] < 0.1:
+            return None, f"🔎 Hay varios parecidos:\n\n{_listar(uid, hallados)}\n\nDime el número, por ejemplo «{verbo} el dos»."
+        ruta = hallados[0][2]
+    if not os.path.exists(ruta):
+        return None, "⚠️ Ese archivo ya no está ahí."
+    if not _ruta_segura(ruta):
+        return None, "⚠️ Solo toco archivos dentro de tus carpetas personales."
+    return ruta, None
+
+
+def _describir(ruta):
+    donde = os.path.basename(os.path.dirname(ruta))
+    if os.path.isdir(ruta):
+        n = sum(len(f) for _, _, f in os.walk(ruta))
+        return f"la carpeta **{os.path.basename(ruta)}**, con {n} archivo{'' if n == 1 else 's'} dentro, que está en {donde}"
+    return f"**{os.path.basename(ruta)}**, que está en {donde}"
+
+
+def _a_papelera(ruta):
+    class OP(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                    ("fFlags", ctypes.c_ushort), ("abortado", wintypes.BOOL), ("mapa", ctypes.c_void_p), ("titulo", wintypes.LPCWSTR)]
+    # ALLOWUNDO | NOCONFIRMATION | WANTNUKEWARNING: si no cupiera en la papelera, Windows pregunta antes de borrarlo del todo
+    op = OP(None, 3, os.path.abspath(ruta) + "\0", None, 0x0040 | 0x0010 | 0x4000, False, None, None)
+    return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.abortado and not os.path.exists(ruta)
+
+
+def preparar_borrar(uid, a):
+    ruta, aviso = _elegir(uid, a, "borra")
+    if aviso:
+        return aviso
+
+    def hacer():
+        if not os.path.exists(ruta):
+            return "⚠️ Ese archivo ya no está ahí."
+        nombre = os.path.basename(ruta)
+        return (f"🗑️ Mandé **{nombre}** a la papelera. Puedes recuperarlo desde ahí." if _a_papelera(ruta)
+                else f"⚠️ No pude borrar **{nombre}**; puede que esté abierto.")
+    return f"mandar a la papelera {_describir(ruta)}", hacer
+
+
+def preparar_mover(uid, a):
+    import shutil
+    ruta, aviso = _elegir(uid, a, "mueve")
+    if aviso:
+        return aviso
+    destino = _norm(a.get("destino")).replace("mis ", "").replace("fotos", "imagenes")
+    carpeta = carpetas_usuario().get(destino)
+    if not carpeta:
+        hallados = buscar_archivos(str(a.get("destino") or "")[:80], carpetas=True) if destino else []
+        if not hallados:
+            return f"📂 No encontré la carpeta **{a.get('destino') or ''}**."
+        if len(hallados) > 1 and hallados[0][0] - hallados[1][0] < 0.1:
+            return "📂 Hay varias carpetas con ese nombre. Dime una más concreta."
+        carpeta = hallados[0][2]
+    nuevo = os.path.join(carpeta, os.path.basename(ruta))
+    if os.path.normcase(os.path.dirname(ruta)) == os.path.normcase(carpeta):
+        return f"**{os.path.basename(ruta)}** ya está en esa carpeta."
+    if os.path.normcase(carpeta + os.sep).startswith(os.path.normcase(ruta + os.sep)):
+        return "⚠️ No puedo mover una carpeta dentro de sí misma."
+
+    def hacer():
+        if os.path.exists(nuevo):
+            return f"⚠️ En {os.path.basename(carpeta)} ya hay algo llamado **{os.path.basename(nuevo)}**. No moví nada."
+        shutil.move(ruta, nuevo)
+        return f"📦 Moví **{os.path.basename(nuevo)}** a {os.path.basename(carpeta)}."
+    return f"mover {_describir(ruta)}, a la carpeta **{os.path.basename(carpeta)}**", hacer
+
+
+def preparar_renombrar(uid, a):
+    ruta, aviso = _elegir(uid, a, "renombra")
+    if aviso:
+        return aviso
+    nuevo = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", str(a.get("nuevo") or "")).strip(" .")[:120]
+    ext = "" if os.path.isdir(ruta) else os.path.splitext(ruta)[1]
+    if ext and nuevo.lower().endswith(ext.lower()):
+        nuevo = nuevo[:-len(ext)].rstrip(" .")
+    if not nuevo:
+        return "⚠️ No entendí el nombre nuevo."
+    final = os.path.join(os.path.dirname(ruta), nuevo + ext)
+
+    def hacer():
+        if os.path.exists(final) and os.path.normcase(final) != os.path.normcase(ruta):
+            return f"⚠️ Ya existe **{nuevo + ext}**. No cambié nada."
+        os.rename(ruta, final)
+        return f"✏️ Ahora se llama **{nuevo + ext}**."
+    return f"cambiar el nombre de {_describir(ruta)}, por **{nuevo + ext}**", hacer
+
+
+def preparar_cerrar(uid, a):
+    nombre = str(a.get("nombre") or "")[:80]
+    if _norm(nombre) in ("todo", "todas", "todo lo abierto", "todos los programas", "todas las ventanas"):
+        elegidas, que = ventanas(), "todas las ventanas"
+    else:
+        v = _buscar_ventana(nombre)
+        if not v:
+            return f"⚠️ No veo ninguna ventana de **{nombre or 'ese programa'}** abierta."
+        programa = re.split(r"\s[-–—|]\s", v[1])[-1]
+        # Todas las ventanas del mismo programa, salvo que haya pedido solo la actual
+        elegidas = [v] if not _norm(nombre) or _norm(nombre) in ("activa", "actual", "esta", "ventana") else [
+            x for x in ventanas() if x[1] == v[1] or (programa != v[1] and re.split(r"\s[-–—|]\s", x[1])[-1] == programa)]
+        que = f"**{v[1] if len(elegidas) == 1 else programa}**"
+    if not elegidas:
+        return "No hay ventanas abiertas."
+
+    def hacer():
+        for h, t in elegidas:
+            if _titulo(h):
+                user32.PostMessageW(h, 0x0010, 0, 0)  # como pulsar la X: el programa puede pedir guardar
+        fin = time.time() + 4
+        while time.time() < fin and any(user32.IsWindow(h) and user32.IsWindowVisible(h) for h, _ in elegidas):
+            time.sleep(0.2)
+        quedan = [t for h, t in elegidas if user32.IsWindow(h) and user32.IsWindowVisible(h)]
+        return f"🛑 Cerré {que}." if not quedan else f"🛑 Pedí cerrar {que}, pero sigue abierto. Puede que te pregunte si quieres guardar."
+    return f"cerrar {que}" + (f", {len(elegidas)} ventanas" if len(elegidas) > 1 else ""), hacer
+
+
+def preparar_apagar(uid, a):
+    que = {"reiniciar": "reiniciar", "suspender": "suspender"}.get(_norm(a.get("que")), "apagar")
+    minutos = _entero(a.get("minutos"), 0, 720) or 0
+    espera = minutos * 60 or 30
+
+    def hacer():
+        _apagado["n"] += 1
+        turno, _apagado["que"] = _apagado["n"], f"{que} la laptop"
+
+        def cumplir():
+            time.sleep(espera)
+            if _apagado["n"] != turno:
+                return
+            _apagado["que"] = None
+            _ejecutar_energia(que)
+        threading.Thread(target=cumplir, daemon=True).start()
+        cuando = f"{minutos} minuto{'' if minutos == 1 else 's'}" if minutos else "30 segundos"
+        return f"⏻ Voy a {que} la laptop en {cuando}. Para evitarlo, llámame y di cancela."
+    return f"{que} la laptop" + (f" en {minutos} minutos" if minutos else ""), hacer
+
+
+def _ejecutar_energia(que):
+    if que == "suspender":
+        _powershell("Add-Type -AssemblyName System.Windows.Forms; "
+                    "[System.Windows.Forms.Application]::SetSuspendState('Suspend',$false,$false)")
+    else:  # con /t 0 Windows no fuerza el cierre: si hay algo sin guardar, avisa
+        subprocess.Popen(["shutdown", "/r" if que == "reiniciar" else "/s", "/t", "0"], creationflags=SIN_VENTANA)
+
+
+def _contactos():
+    try:
+        with open(CONTACTOS, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _telefono(numero):
+    n = re.sub(r"\D", "", str(numero or ""))
+    if len(n) == 9 and n.startswith("9"):
+        n = "51" + n  # móvil de Perú sin prefijo
+    return n if 10 <= len(n) <= 15 else None
+
+
+def preparar_contacto(uid, a):
+    nombre, numero = str(a.get("nombre") or "").strip()[:40], _telefono(a.get("numero"))
+    if not _norm(nombre) or not numero:
+        return "⚠️ No entendí el contacto. Di, por ejemplo: «guarda el número de mamá», y luego las cifras."
+
+    def hacer():
+        c = _contactos()
+        c[_norm(nombre)] = {"nombre": nombre, "numero": numero}
+        with open(CONTACTOS, "w", encoding="utf-8") as f:
+            json.dump(c, f, ensure_ascii=False, indent=1)
+        return f"📇 Guardé el número de **{nombre}**."
+    return f"guardar a **{nombre}** con el número {' '.join(numero[-9:])}", hacer
+
+
+def preparar_mensaje(uid, a):
+    from urllib.parse import quote
+    quien, texto = str(a.get("para") or "").strip()[:60], str(a.get("texto") or "").strip()[:1500]
+    if not texto:
+        return "⚠️ No entendí qué mensaje quieres mandar."
+    clave = re.sub(r"^(mi|a|al|la|el)\s+", "", _norm(quien))
+    contacto = _contactos().get(clave)
+    if not contacto:
+        return (f"📇 No tengo el número de **{quien or 'esa persona'}**. "
+                f"Dime «guarda el número de {quien or 'mamá'}» y las cifras, y luego repite el mensaje.")
+
+    def hacer():
+        if not buscar_programa("WhatsApp", 0.99):
+            return "⚠️ No encontré WhatsApp instalado en esta laptop."
+        os.startfile(f"whatsapp://send?phone={contacto['numero']}&text={quote(texto)}")
+        fin = time.time() + 20
+        while time.time() < fin and not _titulo(user32.GetForegroundWindow()).startswith("WhatsApp"):
+            time.sleep(0.3)
+        time.sleep(5)  # el chat tarda en cargar el texto
+        h = user32.GetForegroundWindow()
+        if not _titulo(h).startswith("WhatsApp"):
+            return "⚠️ Dejé el mensaje escrito en WhatsApp, pero no lo envié porque la ventana no quedó delante."
+        _enviar([_tecla(0x0D), _tecla(0x0D, soltar=True)])
+        return f"💬 Mandé el mensaje a **{contacto['nombre']}**. Míralo en WhatsApp por si acaso."
+    return f"enviar por WhatsApp a **{contacto['nombre']}**, número terminado en {' '.join(contacto['numero'][-3:])}: «{texto}»", hacer
+
+
+def borrador_correo(uid, a):
+    from urllib.parse import quote
+    para = str(a.get("para") or "").strip()
+    para = para if re.fullmatch(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", para) else ""
+    os.startfile(f"mailto:{para}?subject={quote(str(a.get('asunto') or '')[:150])}&body={quote(str(a.get('texto') or '')[:1500])}")
+    return "✉️ Te dejé el correo escrito. Revísalo y envíalo tú."
+
+
+CONFIRMABLES = {
+    "borrar": preparar_borrar, "mover": preparar_mover, "renombrar": preparar_renombrar, "cerrar": preparar_cerrar,
+    "apagar": preparar_apagar, "guardar_contacto": preparar_contacto, "mensaje": preparar_mensaje,
+}
+
+
 # ---------------------------------------------------------------- entender y ejecutar
-NECESITA_SI = ("🔒 Eso todavía no lo hago: borrar, mover, enviar mensajes, cerrar programas y apagar "
-               "necesitan tu confirmación por voz, y esa parte aún no está activa.")
+NO_PERMITIDO = "🔒 Eso no lo hago por voz: instalar o quitar programas, pagos, contraseñas y ajustes de seguridad van de tu mano."
 
 ACCIONES = {
     "abrir_programa": lambda uid, a: abrir_programa(str(a.get("nombre", ""))[:80]),
@@ -447,8 +741,12 @@ ACCIONES = {
     "brillo": lambda uid, a: brillo(a.get("nivel"), a.get("cambio")),
     "captura": lambda uid, a: captura(),
     "sin_respuesta": lambda uid, a: "⚠️ Gemini no respondió a tiempo y no hice nada. Repítemelo en un momento.",
-    "necesita_confirmacion": lambda uid, a: NECESITA_SI,
+    "no_permitido": lambda uid, a: NO_PERMITIDO,
+    "correo": borrador_correo,
+    "bloquear": lambda uid, a: "🔒 Bloqueé la laptop." if user32.LockWorkStation() else "⚠️ No pude bloquear la laptop.",
 }
+# Solo las crea este archivo al reconocer la respuesta de la persona; si la IA las devuelve, se descartan
+RESPUESTAS = {"confirmar": lambda uid, a: confirmar(uid), "cancelar": lambda uid, a: cancelar(uid)}
 
 PROMPT = """Traduce lo que pide el usuario a acciones sobre SU PC con Windows. Viene de voz: puede tener errores.
 Acciones (usa solo estas, en el orden en que las pide):
@@ -462,7 +760,17 @@ Acciones (usa solo estas, en el orden en que las pide):
 - {"accion":"volumen","nivel":30} o {"accion":"volumen","cambio":-10}
 - {"accion":"brillo","nivel":50} o {"accion":"brillo","cambio":20}
 - {"accion":"captura"}  captura de pantalla
-- {"accion":"necesita_confirmacion"}  borrar, mover, renombrar, enviar mensajes o correos, cerrar programas, apagar, reiniciar, suspender, instalar, desinstalar
+- {"accion":"borrar","nombre":"...","numero":null,"es_carpeta":false}  borrar un archivo o carpeta suyos. numero si elige de la última lista
+- {"accion":"mover","nombre":"...","numero":null,"es_carpeta":false,"destino":"documentos"}
+- {"accion":"renombrar","nombre":"...","numero":null,"es_carpeta":false,"nuevo":"..."}
+- {"accion":"cerrar","nombre":"..."}  cerrar un programa o ventana. nombre vacío = la ventana actual; «todo» = todas
+- {"accion":"apagar","que":"apagar|reiniciar|suspender","minutos":null}
+- {"accion":"bloquear"}  bloquear la sesión
+- {"accion":"mensaje","para":"mamá","texto":"..."}  mensaje de WhatsApp. texto escrito como lo diría el usuario en primera persona: «dile que llego tarde» → «Llego tarde»
+- {"accion":"guardar_contacto","nombre":"mamá","numero":"9..."}  guardar un teléfono
+- {"accion":"correo","para":"","asunto":"...","texto":"..."}  redactar un correo
+- {"accion":"no_permitido"}  instalar, desinstalar, formatear, pagar, contraseñas, antivirus, ajustes de seguridad, vaciar la papelera
+Pide UN archivo cada vez; si quiere borrar o mover muchos a la vez, usa buscar_archivo para que elija.
 Si es una pregunta, una charla, algo de internet, o pide que TÚ le escribas o expliques algo en el chat, no es una acción: devuelve lista vacía.
 %s
 Usuario: %s
@@ -473,7 +781,7 @@ _PISTAS = re.compile(
     r"\b(abr\w+|inicia\w*|lanza\w*|ejecuta\w*|busca\w*|encuentra\w*|encontra\w*|donde (esta|deje|guarde)|escrib\w+|teclea\w*|"
     r"pon\w*|sub\w+|baj\w+|aument\w+|reduc\w+|minimiz\w+|maximiz\w+|ventanas?|escritorio|brillo|volumen|captur\w+|pantallazo|"
     r"muestra\w*|trae\w*|cambia\w*|pasa\w*|cierr\w+|cerrar|borr\w+|elimin\w+|muev\w+|mover|renombr\w+|envia\w*|manda\w*|"
-    r"apag\w+|reinici\w+|suspend\w+|instal\w+|desinstal\w+|carpeta|archivo|el (uno|dos|tres|cuatro|cinco|primero|segundo|tercero))\b")
+    r"apag\w+|reinici\w+|suspend\w+|bloque\w+|cancel\w+|guard\w+|dile|avisale|mensaje|correo|whatsapp|vaci\w+|quita\w*|instal\w+|desinstal\w+|carpeta|archivo|el (uno|dos|tres|cuatro|cinco|primero|segundo|tercero))\b")
 _NUMEROS = {"uno": 1, "primero": 1, "1": 1, "dos": 2, "segundo": 2, "2": 2, "tres": 3, "tercero": 3, "3": 3,
             "cuatro": 4, "cuarto": 4, "4": 4, "cinco": 5, "quinto": 5, "5": 5}
 
@@ -506,8 +814,22 @@ def _orden_simple(t):
     m = re.fullmatch(r"abr\w+\s+(?:la\s+|mis?\s+|el\s+)?(?:carpeta\s+(?:de\s+)?)?(?:mis\s+)?(descargas|documentos|imagenes|fotos|musica|videos|escritorio)", t)
     if m:
         return {"accion": "abrir_carpeta", "nombre": m.group(1)}
-    if re.fullmatch(r"(apaga|reinicia|suspende|hiberna)r?\s+(la\s+|el\s+|mi\s+)?(laptop|pc|compu\w*|equipo|ordenador)(\s+en .*)?", t):
-        return {"accion": "necesita_confirmacion"}
+    equipo = r"(?:la\s+|el\s+|mi\s+)?(?:laptop|pc|compu\w*|equipo|ordenador)"
+    m = re.fullmatch(rf"(apaga|reinicia|suspende)r?\s+{equipo}(?:\s+en\s+(\w+)\s+minutos?)?", t)
+    if m:
+        n = None if not m.group(2) else int(m.group(2)) if m.group(2).isdigit() else _CIFRAS.get(m.group(2))
+        if not m.group(2) or n:
+            return {"accion": "apagar", "que": m.group(1) + "r", "minutos": n}
+    if re.fullmatch(rf"bloquear?\s+{equipo}", t):
+        return {"accion": "bloquear"}
+    if re.fullmatch(r"cancela(?:r|lo)?(?:\s+(?:el|la|eso|lo)(?:\s+(?:apagado|reinicio|orden))?)?", t):
+        return {"accion": "cancelar"}
+    m = re.fullmatch(r"cierra(?:r|me)?\s+(?!sesion|la sesion)(?:el\s+|la\s+)?(?:programa\s+|app\s+)?((?:(?! y ).)+)", t)
+    if m:
+        return {"accion": "cerrar", "nombre": re.sub(r"^ventana( actual)?( de)?\s*", "", m.group(1))}
+    m = re.fullmatch(r"(borra|elimina)r?\s+(?:el\s+|la\s+)?(?:numero\s+)?(\w+)", t)
+    if m and m.group(2) in _NUMEROS:
+        return {"accion": "borrar", "numero": _NUMEROS[m.group(2)]}
     return None
 
 
@@ -531,6 +853,11 @@ def _orden_doble(texto):
 def interpretar(uid, texto, pedir_json=None):
     """Devuelve la lista de acciones que pide el texto (vacía si es una conversación normal)."""
     t = re.sub(r"^(oye|hey|hola|ok)?\s*(jlg|jota ele ge)?\s*(ia)?\s*(por favor\s+)?", "", _norm(texto)).strip()
+    if hay_pendiente(uid):
+        if _SI.fullmatch(t):
+            return [{"accion": "confirmar"}]
+        if _NO.fullmatch(t):
+            return [{"accion": "cancelar"}]
     t = re.sub(r"\s+por favor$", "", t)
     if not t or len(t) > 1500 or not _PISTAS.search(t):
         return []
@@ -553,15 +880,25 @@ def interpretar(uid, texto, pedir_json=None):
     if datos is None and re.match(r"(abr|pon|sub|baj|minimi|maximi|escrib|muestra|trae|cierra|borra|apaga|manda|envia)", t):
         return [{"accion": "sin_respuesta"}]
     acciones = datos.get("acciones") if isinstance(datos, dict) else None
-    return [a for a in acciones or [] if isinstance(a, dict) and a.get("accion") in ACCIONES][:5]
+    return [a for a in acciones or [] if isinstance(a, dict) and (a.get("accion") in ACCIONES or a.get("accion") in CONFIRMABLES)][:5]
 
 
 def ejecutar(uid, acciones):
-    respuestas = []
+    if acciones and acciones[0]["accion"] in RESPUESTAS:
+        return RESPUESTAS[acciones[0]["accion"]](uid, acciones[0])
+    olvidar(uid)  # pedir otra cosa anula lo que estuviera esperando el «sí»
+    respuestas, tareas = [], []
     for a in acciones:
         try:
-            respuestas.append(ACCIONES[a["accion"]](uid, a))
+            if a["accion"] in CONFIRMABLES:
+                r = CONFIRMABLES[a["accion"]](uid, a)
+                tareas.append(r) if isinstance(r, tuple) else respuestas.append(r)
+            else:
+                respuestas.append(ACCIONES[a["accion"]](uid, a))
         except Exception as e:
             print(f"⚠️ control_pc {a.get('accion')}: {str(e)[:150]}", flush=True)
             respuestas.append("⚠️ No pude hacer eso en tu PC.")
+    if tareas:
+        _pendientes[uid] = (time.time() + SEGUNDOS_PARA_CONFIRMAR, tareas)
+        respuestas.append("❓ Voy a " + "; y también a ".join(d for d, _ in tareas) + ". ¿Lo hago?")
     return "\n\n".join(dict.fromkeys(respuestas))

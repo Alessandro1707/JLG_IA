@@ -18,3 +18,4 @@ api.env
 asistente.log
 modelos_voz/
 recordatorios_asistente.json
+contactos_asistente.json

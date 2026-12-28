@@ -326,9 +326,15 @@ class Cerebro:
         # Las órdenes simples que se oyeron con claridad no salen de esta PC
         confianza = [p["conf"] for p in r["result"]]
         numerado = cifras(local)
-        if min(confianza) >= 0.75 and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
+        espera_si = self.pc.hay_pendiente(self.uid)
+        if espera_si:
+            respuesta = self._si_o_no(pcm, local)
+            if respuesta:
+                return respuesta
+        dudoso = espera_si and self.pc.es_si(local)
+        if min(confianza) >= 0.75 and not dudoso and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
             return numerado
-        if min(confianza) >= 0.85:  # se oyó con claridad: no hace falta subir el audio
+        if min(confianza) >= 0.85 and not dudoso:  # se oyó con claridad: no hace falta subir el audio
             return numerado
         b = io.BytesIO()
         with wave.open(b, "wb") as w:
@@ -348,7 +354,25 @@ class Cerebro:
             return "" if normal(x) == "nada" else cifras(x)
         except Exception as e:
             print(f"Transcripción local por fallo de red: {str(e)[:100]}")
-            return numerado
+            return "" if dudoso else numerado  # un «sí» poco claro no autoriza nada
+
+    def _si_o_no(self, pcm, libre):
+        """Un «sí» autoriza algo delicado: tienen que coincidir dos reconocedores («así» y «seis» engañan a uno)."""
+        rec = vosk.KaldiRecognizer(self.vosk, HZ, json.dumps(
+            ["sí", "sí hazlo", "confirmo", "dale", "adelante", "no", "no lo hagas", "mejor no", "cancela", "[unk]"],
+            ensure_ascii=False))
+        rec.SetWords(True)
+        rec.AcceptWaveform(pcm + b"\0" * HZ)
+        palabras = json.loads(rec.FinalResult()).get("result", [])
+        frase = " ".join(p["word"] for p in palabras)
+        seguro = min((p["conf"] for p in palabras), default=0)
+        if self.pc.es_no(frase) and seguro >= 0.8:
+            return "no"
+        libre = normal(libre)
+        if self.pc.es_si(frase) and seguro >= 0.95 and len(libre.split()) <= 3 and (
+                self.pc.es_si(libre) or libre.split()[0] == "si"):
+            return "sí"
+        return None
 
     def preguntar(self, texto):
         datos = {"message": texto, "voz": "1"}
@@ -424,11 +448,15 @@ class Asistente:
     def atender(self, pcm):
         texto = self.cerebro.transcribir(pcm)
         if len(normal(texto)) < 2:
-            self.poner("espera")
+            if self.cerebro.pc.hay_pendiente(self.cerebro.uid):
+                self.decir("No te oí bien. ¿Lo hago?")
+            else:
+                self.poner("espera")
             return
         self.ultimo = texto
         fin = despedida(texto)
         if fin == "callar":
+            self.cerebro.pc.olvidar(self.cerebro.uid)
             self.poner("espera")
         elif fin == "silenciar":
             self.decir("Apago el micrófono. Para activarlo, haz clic en la esfera.")

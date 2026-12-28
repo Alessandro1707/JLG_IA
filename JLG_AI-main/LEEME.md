@@ -56,5 +56,8 @@ queda atento, sin navegador ni ventana: solo una esfera en la esquina.
 
 Órdenes: «abre AutoCAD», «busca mi informe de historia» y luego «abre el dos», «abre descargas», «pon Brave a la izquierda»,
 «minimiza todo», «brillo al 40», «volumen al 20», «haz una captura», «recuérdame en 10 minutos…»,
-«abre el bloc de notas y escribe comprar pan». Al escribir nunca pulsa enviar. Borrar, mover, enviar y apagar
-esperan a la confirmación por voz.
+«abre el bloc de notas y escribe comprar pan». Al escribir nunca pulsa enviar.
+
+Con confirmación: «borra el archivo…», «mueve… a documentos», «cambia el nombre de…», «cierra Word», «apaga la laptop en 10 minutos»,
+«dile a mamá por WhatsApp que…» (antes, «guarda el número de mamá»). JLG dice qué va a hacer y espera tu «sí»; con «no», silencio
+o cualquier otra cosa, no hace nada. Lo borrado va a la papelera. Un apagado en marcha se anula con «cancela».
