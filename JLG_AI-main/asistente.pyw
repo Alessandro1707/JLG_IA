@@ -453,6 +453,16 @@ class Cerebro:
             return "sí"
         return None
 
+    def anotar(self, texto):
+        """Guarda el resultado de un encargo en el chat, para poder seguir hablando de él."""
+        if not self.conv:
+            return
+        with self.s.app.app_context():
+            conv = self.s.db.session.get(self.s.Conversacion, int(self.conv))
+            if conv:
+                self.s.db.session.add(self.s.Mensaje(conversacion=conv, rol="model", contenido=texto))
+                self.s.db.session.commit()
+
     def preguntar(self, texto):
         datos = {"message": texto, "voz": "1"}
         if self.conv:
@@ -576,6 +586,9 @@ class Asistente:
             vosk.SetLogLevel(-1)
             modelo = vosk.Model(MODELO)
             cerebro.cargar(modelo)
+            import autonomo
+            cerebro.pc.gestor = autonomo.Gestor(
+                cerebro.s, lambda texto, tarea: self.cola.put(("encargo", (texto, tarea))), cerebro.recordar)
             self.cerebro = cerebro
             if self.cerebro.uid is None:
                 self.voz.decir("Todavía no hay ninguna cuenta en esta computadora. Crea la tuya abriendo iniciar punto bat.")
@@ -596,10 +609,38 @@ class Asistente:
         while True:
             tipo, dato = self.cola.get()
             try:
-                self.atender(dato) if tipo == "orden" else self.decir(dato)
+                if tipo == "orden":
+                    self.atender(dato)
+                elif tipo == "encargo":
+                    self.contar_encargo(*dato)
+                else:
+                    self.decir(dato)
             except Exception as e:
                 print(f"Error al atender: {type(e).__name__}: {str(e)[:200]}")
                 self.poner("espera")
+
+    def contar_encargo(self, texto, tarea):
+        """Dice cómo va o cómo acabó un encargo y, si toca, ofrece abrir lo creado o hacer lo propuesto."""
+        pc, uid = self.cerebro.pc, self.cerebro.uid
+        if pc.hay_pendiente(uid) or pc.en_dialogo(uid):  # hay un «sí» en juego: no se mezcla con esto
+            threading.Timer(5, lambda: self.cola.put(("encargo", (texto, tarea)))).start()
+            return
+        if tarea is None:
+            self.decir(texto)
+            return
+        self.cerebro.anotar(texto)
+        pregunta = ""
+        if tarea.propuesta:
+            r = pc.CONFIRMABLES[tarea.propuesta["accion"]](uid, tarea.propuesta)
+            if isinstance(r, tuple) and pc.ofrecer(uid, texto, [r]):
+                pregunta = f" Además, propongo {r[0]}. ¿Lo hago?"
+            elif isinstance(r, str):
+                pc.olvidar(uid)
+        elif tarea.creado and os.path.isfile(tarea.creado):
+            ruta = tarea.creado
+            if pc.ofrecer(uid, texto, [("abrir el documento", lambda: pc._abrir_ruta(ruta))]):
+                pregunta = " ¿Te lo abro?"
+        self.decir(texto + pregunta)
 
     def microfono(self):
         avisado = False

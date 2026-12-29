@@ -3,6 +3,8 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
+import socket
 import csv
 import difflib
 import html
@@ -22,7 +24,7 @@ from functools import wraps
 from html.parser import HTMLParser
 from urllib.error import HTTPError
 from urllib.parse import quote, urlparse
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from docx import Document
 from docx.shared import Inches as DocxInches
@@ -1472,8 +1474,25 @@ def extraer_urls_mensaje(texto):
     return limpios[:2]
 
 
+def comprobar_direccion_publica(url):
+    """Impide que pidan leer direcciones internas (este servidor, su red o los datos del alojamiento)."""
+    p = urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise ValueError("Dirección no válida.")
+    for info in socket.getaddrinfo(p.hostname, p.port or (443 if p.scheme == "https" else 80), proto=socket.IPPROTO_TCP):
+        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
+            raise ValueError("Esa dirección es interna y no se puede leer.")
+
+
+class _RedireccionSegura(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        comprobar_direccion_publica(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def leer_pagina_web(url, max_chars=12000):
     try:
+        comprobar_direccion_publica(url)
         req = Request(
             url,
             headers={
@@ -1482,7 +1501,7 @@ def leer_pagina_web(url, max_chars=12000):
                 "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
             },
         )
-        with urlopen(req, timeout=9) as resp:
+        with build_opener(_RedireccionSegura).open(req, timeout=9) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             raw = resp.read(700_000)
             charset = "utf-8"
@@ -2636,7 +2655,9 @@ def buscar_web(consulta, maximo=8):
             resultados.append({"titulo": f.get("title", "").strip(), "url": url,
                                "resumen": (f.get("body") or f.get("excerpt") or "").strip()[:500],
                                "fecha": (f.get("date") or "")[:10]})
-    return resultados[:maximo]
+    # Los anuncios se cuelan entre los resultados y no valen como fuente
+    anuncio = re.compile(r"bing\.com/aclick|googleadservices|doubleclick|/aclk\?|duckduckgo\.com/y\.js", re.I)
+    return [r for r in resultados if not anuncio.search(r["url"])][:maximo]
 
 
 def texto_resultados(consulta, resultados):
@@ -2771,7 +2792,8 @@ def chat():
         os.startfile(url_abrir)
         url_abrir = None
     respuesta_rec, payload_rec = (None, None) if (es_agente or respuesta_app or a_medias) else detectar_recordatorio(texto)
-    tipo_archivo, tema_archivo = (None, None) if (es_offline or es_agente or respuesta_app or respuesta_rec or archivo or a_medias) else detectar_solicitud_archivo(texto)
+    tipo_archivo, tema_archivo = (None, None) if (es_offline or es_agente or respuesta_app or respuesta_rec or archivo or a_medias
+                                                  or (por_voz and control_local and control_pc.gestor)) else detectar_solicitud_archivo(texto)
     prompt_imagen = None if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or archivo or a_medias) else detectar_solicitud_imagen(texto)
     urls_leer = [] if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen) else extraer_urls_mensaje(texto)
 

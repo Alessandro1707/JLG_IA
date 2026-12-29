@@ -491,6 +491,7 @@ def captura():
 # preparar_*() no toca nada: devuelve (lo que se va a hacer, función que lo hace). La función queda
 # guardada con los datos ya resueltos y solo la ejecuta un «sí» de la persona. La IA no puede darlo.
 SEGUNDOS_PARA_CONFIRMAR = 45
+gestor = None  # modo autónomo (autonomo.Gestor); lo pone el asistente de voz
 _dialogos = {}  # uid -> mensaje o contacto a medias, mientras se preguntan los datos que faltan
 _pendientes = {}  # uid -> (vence, [(descripción, función)])
 _apagado = {"n": 0, "que": None}
@@ -542,7 +543,9 @@ def cancelar(uid):
         que, _apagado["que"] = _apagado["que"], None
         _apagado["n"] += 1
         return f"👍 Cancelado, no voy a {que}."
-    return "👍 Cancelado, no hice nada." if habia else "No había nada que cancelar."
+    if habia:
+        return "👍 Cancelado, no hice nada."
+    return (gestor and gestor.cancelar()) or "No había nada que cancelar."
 
 
 def _ruta_segura(ruta):
@@ -849,6 +852,18 @@ def _envio(d):
     return f"enviar por WhatsApp a **{nombre}**, {cual}: «{texto}»", hacer
 
 
+def encargar(uid, a):
+    return gestor.iniciar(uid, a.get("objetivo")) if gestor else "🧠 Los encargos de varios pasos solo los hago desde el asistente de voz."
+
+
+def ofrecer(uid, texto, tareas):
+    """Deja algo a la espera del «sí» al acabar un encargo. No pisa nada que ya se estuviera preguntando."""
+    if hay_pendiente(uid) or _dialogo(uid):
+        return False
+    _pendientes[uid] = (time.time() + SEGUNDOS_PARA_CONFIRMAR, tareas)
+    return True
+
+
 def borrador_correo(uid, a):
     from urllib.parse import quote
     para = str(a.get("para") or "").strip()
@@ -881,6 +896,8 @@ ACCIONES = {
     "sin_respuesta": lambda uid, a: "⚠️ Gemini no respondió a tiempo y no hice nada. Repítemelo en un momento.",
     "no_permitido": lambda uid, a: NO_PERMITIDO,
     "correo": borrador_correo,
+    "tarea": encargar,
+    "estado_tarea": lambda uid, a: gestor.estado() if gestor else "No tengo ningún encargo en marcha.",
     "bloquear": lambda uid, a: "🔒 Bloqueé la laptop." if user32.LockWorkStation() else "⚠️ No pude bloquear la laptop.",
 }
 # Solo las crea este archivo al reconocer la respuesta de la persona; si la IA las devuelve, se descartan
@@ -908,6 +925,7 @@ Acciones (usa solo estas, en el orden en que las pide):
 - {"accion":"mensaje","para":"mamá","texto":"..."}  mensaje de WhatsApp. texto escrito como lo diría el usuario en primera persona: «dile que llego tarde» → «Llego tarde». Si no dice a quién o qué, deja ese campo vacío
 - {"accion":"guardar_contacto","nombre":"mamá","numero":"9..."}  guardar un teléfono. Deja vacío lo que no diga
 - {"accion":"correo","para":"","asunto":"...","texto":"..."}  redactar un correo
+- {"accion":"tarea","objetivo":"..."}  encargo que necesita varios pasos: investigar un tema, comparar cosas, preparar un documento, presentación o informe, resumir archivos suyos, organizar algo. En objetivo pon TODO lo que pidió, con sus detalles y lo que haga falta de sus mensajes anteriores. Si es un encargo, devuelve solo esta acción
 - {"accion":"no_permitido"}  instalar, desinstalar, formatear, pagar, contraseñas, antivirus, ajustes de seguridad, vaciar la papelera
 Pide UN archivo cada vez; si quiere borrar o mover muchos a la vez, usa buscar_archivo para que elija.
 Si dice «búscalo», «eso» o «ábrelo», mira sus mensajes anteriores para saber de qué habla.
@@ -922,7 +940,8 @@ _PISTAS = re.compile(
     r"reproduc\w+|escuchar|abr\w+|abre\w*|inicia\w*|lanza\w*|ejecuta\w*|busca\w*|encuentra\w*|encontra\w*|donde (esta|deje|guarde)|escrib\w+|teclea\w*|"
     r"pon\w*|sub\w+|baj\w+|aument\w+|reduc\w+|minimiz\w+|maximiz\w+|ventanas?|escritorio|brillo|volumen|captur\w+|pantallazo|"
     r"muestra\w*|trae\w*|cambia\w*|pasa\w*|cierr\w+|cerrar|borr\w+|elimin\w+|muev\w+|mover|renombr\w+|envia\w*|manda\w*|"
-    r"apag\w+|reinici\w+|suspend\w+|bloque\w+|cancel\w+|guard\w+|dile|avisale|mensaje|correo|whatsapp|vaci\w+|quita\w*|instal\w+|desinstal\w+|carpeta|archivo|el (uno|dos|tres|cuatro|cinco|primero|segundo|tercero))\b")
+    r"investig\w+|averigu\w+|prepar\w+|resum\w+|compar\w+|redact\w+|haz\w*|hac\w+|crea\w*|document\w+|informes?|presentacion|"
+    r"organiz\w+|planific\w+|encargo|tarea|analiz\w+|apag\w+|reinici\w+|suspend\w+|bloque\w+|cancel\w+|guard\w+|dile|avisale|mensaje|correo|whatsapp|vaci\w+|quita\w*|instal\w+|desinstal\w+|carpeta|archivo|el (uno|dos|tres|cuatro|cinco|primero|segundo|tercero))\b")
 _NUMEROS = {"uno": 1, "primero": 1, "1": 1, "dos": 2, "segundo": 2, "2": 2, "tres": 3, "tercero": 3, "3": 3,
             "cuatro": 4, "cuarto": 4, "4": 4, "cinco": 5, "quinto": 5, "5": 5}
 
@@ -967,7 +986,9 @@ def _orden_simple(t):
         return {"accion": "mensaje", "para": m.group(1) or "", "texto": ""}
     if re.fullmatch(rf"bloquear?\s+{equipo}", t):
         return {"accion": "bloquear"}
-    if re.fullmatch(r"cancela(?:r|lo)?(?:\s+(?:el|la|eso|lo)(?:\s+(?:apagado|reinicio|orden))?)?", t):
+    if re.fullmatch(r"(?:como|que tal) (?:vas|va)(?: (?:con )?(?:la tarea|el encargo|eso))?|(?:ya )?terminaste|cuanto (?:te )?falta|que estas haciendo", t):
+        return {"accion": "estado_tarea"}
+    if re.fullmatch(r"cancela(?:r|lo)?(?:\s+(?:el|la|eso|lo)(?:\s+(?:apagado|reinicio|orden|tarea|encargo))?)?|para (?:la tarea|el encargo)", t):
         return {"accion": "cancelar"}
     m = re.fullmatch(r"cierra(?:r|me)?\s+(?!sesion|la sesion)(?:el\s+|la\s+)?(?:programa\s+|app\s+)?((?:(?! y ).)+)", t)
     if m:
@@ -1028,6 +1049,8 @@ def interpretar(uid, texto, pedir_json=None, previos=()):
     if texto.strip() and _dialogo(uid):  # con el texto entero: «Hola» también puede ser el mensaje
         return [{"accion": "cancelar"}] if _NO.fullmatch(_norm(texto)) and t != "espera" else [{"accion": "dato", "dato": texto.strip()}]
     t = re.sub(r"\s+por favor$", "", t)
+    if gestor and gestor.activa(uid) and (_orden_simple(t) or {}).get("accion") == "estado_tarea":
+        return [{"accion": "estado_tarea"}]
     if not t or len(t) > 1500 or not _PISTAS.search(t):
         return []
     m = re.fullmatch(r"(?:abre|abrir|abreme)?\s*(?:el|la)?\s*(?:numero\s+)?(\w+)", t)

@@ -59,6 +59,10 @@ queda atento, sin navegador ni ventana: solo una esfera en la esquina.
 «minimiza todo», «brillo al 40», «volumen al 20», «haz una captura», «recuérdame en 10 minutos…»,
 «abre el bloc de notas y escribe comprar pan». Al escribir nunca pulsa enviar.
 
+Encargos de varios pasos: «prepárame un resumen de Machu Picchu en Word», «resume mis apuntes de historia y recuérdame
+repasarlos». Trabaja en segundo plano y avisa al terminar; «cómo vas» y «cancela la tarea» funcionan mientras tanto. Lo que crea
+va a Documentos, carpeta JLG IA. Tope de 12 pasos (`PASOS_AUTONOMO`). Tras leer un archivo tuyo, ese encargo ya no usa internet.
+
 Con confirmación: «borra el archivo…», «mueve… a documentos», «cambia el nombre de…», «cierra Word», «apaga la laptop en 10 minutos»,
 «dile a mamá por WhatsApp que…» (antes, «guarda el número de mamá»). JLG dice qué va a hacer y espera tu «sí»; con «no», silencio
 o cualquier otra cosa, no hace nada. Lo borrado va a la papelera. Un apagado en marcha se anula con «cancela».
