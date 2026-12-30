@@ -41,9 +41,10 @@
     <span class="orb" style="--s:72px"></span>
     <h1>Maneja tu PC diciendo «Oye JLG»</h1>
     <p>Un asistente de voz en español para Windows. Abre programas, busca, escribe, manda WhatsApp y prepara documentos mientras haces otra cosa.</p>
+    <a class="btn-primary boton" id="hablar" href="/?voz=1" hidden>Hablar con JLG ahora</a>
     <a class="btn-primary boton" id="bajar" href="{{ url_for('descargar_asistente') }}" download>Descargar para Windows</a>
     <p class="nota" id="notaPc">Gratis · Windows 10 u 11 · la descarga es de menos de 1 MB y, ya instalado, ocupa unos {{ mb }} MB · para mayores de 18 años</p>
-    <p class="nota" id="notaOtro" hidden>El asistente de voz es solo para Windows. Abre esta página en tu PC para descargarlo.</p>
+    <p class="nota" id="notaOtro" hidden>En el celular no hace falta descargar nada: úsalo desde aquí o instálalo como app. La versión de Windows se descarga desde una PC.</p>
   </section>
 
   <h2>Qué puedes decirle</h2>
@@ -74,12 +75,21 @@
   <p class="t" style="margin-top:12px">Es un proyecto personal y puede equivocarse. El <a href="https://github.com/Alessandro1707/JLG_IA" rel="noopener">código es público</a>. <a href="{{ url_for('privacidad') }}">Política de privacidad</a>.</p>
 
   <h2>En el teléfono</h2>
-  <p class="t" id="movilTexto">Usa la versión web como si fuera una app: en Chrome, toca <b>⋮</b> y luego <b>Añadir a pantalla de inicio</b>. En iPhone, desde Safari: <b>Compartir</b> y <b>Añadir a inicio</b>.</p>
+  <p class="t">Instálalo como app y tendrás a JLG en tu pantalla de inicio. En Chrome para Android, toca <b>⋮</b> y luego <b>Añadir a pantalla de inicio</b>. En iPhone, desde Safari: <b>Compartir</b> y <b>Añadir a inicio</b>.</p>
+  <ul style="margin-top:10px">
+    <li><b>Hablar:</b> mantén pulsado el icono y elige «Hablar con JLG», o toca «Hablar con JLG» en el menú.</li>
+    <li><b>Pídele cosas del teléfono:</b> «dile a mamá que ya llego», «llama al 987…», «cómo llego al aeropuerto», «pon salsa en YouTube». Te deja todo listo y tú das el último toque.</li>
+    <li><b>Compartir con JLG</b> (Android): desde una captura o un PDF, toca Compartir y elige JLG IA.</li>
+    <li>En el celular no escucha «Oye JLG» con la app cerrada; los teléfonos solo lo permiten a sus propias apps.</li>
+  </ul>
   <button type="button" class="btn-primary boton" id="instalarWeb" style="margin-top:12px" hidden>Instalar la app web</button>
 </main>
 <script>
-  const esWindows = /Windows/.test(navigator.userAgent);
-  document.getElementById('notaOtro').hidden = esWindows;
+  const esMovil = /Android|iPhone|iPad|iPod|Mobi/i.test(navigator.userAgent);
+  document.getElementById('notaOtro').hidden = !esMovil;
+  document.getElementById('hablar').hidden = !esMovil;
+  if (esMovil) for (const id of ['bajar', 'notaPc']) document.getElementById(id).hidden = true;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   let peticion = null;
   addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); peticion = e; document.getElementById('instalarWeb').hidden = false; });
   document.getElementById('instalarWeb').onclick = async () => {

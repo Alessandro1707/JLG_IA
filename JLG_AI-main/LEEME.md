@@ -46,6 +46,11 @@ Personalidad **💘 Cupido**: pega una captura del chat (Ctrl+V) o cuenta qué p
 (los 5 o uno solo), la app donde hablas y atajos como Primer mensaje, Pedir cita, Rescate o ¿Le gusto?.
 Cada opción sale con su botón **Copiar**.
 
+## En el celular
+La web se instala como app (Añadir a pantalla de inicio). «Hablar con JLG» abre el modo voz; las acciones del teléfono (WhatsApp,
+llamar, mapas, YouTube) las prepara `accion_movil` en `app.py` y la persona da el último toque. `static/sw.js` solo recibe lo que se
+comparte desde otras apps. Con la app cerrada no escucha «Oye JLG»: los navegadores no lo permiten.
+
 ## Instalar el asistente en otra PC
 La web ofrece la descarga en `/asistente`. El ZIP se arma con la lista cerrada `ARCHIVOS_ASISTENTE` de `app.py`, sin claves ni datos.
 `INSTALAR.bat` lo copia a la carpeta «JLG IA» del usuario, instala Python si falta, y pide el nombre y una clave propia de Gemini.

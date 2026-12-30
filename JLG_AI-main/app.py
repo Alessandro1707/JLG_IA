@@ -139,6 +139,8 @@ def login_requerido(f):
         if not usuario_actual():
             if request.path.startswith("/api/"):
                 return jsonify({"error": "No has iniciado sesión"}), 401
+            if request.path == "/" and request.args:  # «Hablar», «Cupido» o algo compartido: se retoma al entrar
+                session["luego"] = {k: v[:40] for k, v in request.args.items() if k in ("voz", "persona", "compartido")}
             return redirect(url_for("login"))
         return f(*args, **kwargs)
     return envoltura
@@ -184,6 +186,19 @@ def inyectar_seo():
     }
 
 
+@app.get("/sw.js")
+def trabajador():
+    r = send_from_directory(os.path.join(BASE_DIR, "static"), "sw.js", mimetype="text/javascript")
+    r.headers["Cache-Control"] = "no-cache"
+    return r
+
+
+@app.post("/compartir")
+def compartir():
+    # Lo atiende static/sw.js en el teléfono; aquí solo se llega si aún no se había activado
+    return redirect(url_for("index"), 303)
+
+
 @app.get("/robots.txt")
 def robots():
     return Response(f"User-agent: *\nDisallow: /api/\nDisallow: /logout\n\nSitemap: {url_publica()}/sitemap.xml\n",
@@ -215,6 +230,15 @@ def manifiesto():
         "background_color": "#07070a",
         "theme_color": "#07070a",
         "icons": iconos,
+        "shortcuts": [
+            {"name": "Hablar con JLG", "url": "/?voz=1", "icons": iconos[:1]},
+            {"name": "Cupido", "url": "/?persona=cupido", "icons": iconos[:1]},
+        ],
+        "share_target": {
+            "action": "/compartir", "method": "POST", "enctype": "multipart/form-data",
+            "params": {"title": "title", "text": "text", "url": "url",
+                       "files": [{"name": "archivos", "accept": ["image/*", "application/pdf", ".docx", ".xlsx", "text/*"]}]},
+        },
     }, ensure_ascii=False), mimetype="application/manifest+json")
 
 
@@ -230,7 +254,7 @@ def login():
         if u and u.check_password(password):
             session.permanent = True
             session["uid"] = u.id
-            return redirect(url_for("index"))
+            return redirect(url_for("index", **(session.pop("luego", None) or {})))
         time.sleep(0.5)
         error = "Correo o contraseña incorrectos."
     return render_template("auth.html", modo="login", error=error, registro_abierto=REGISTRO_ABIERTO)
@@ -2724,6 +2748,44 @@ def fuentes_markdown(resultados):
     return "\n\n---\n**Fuentes:** " + " · ".join(enlaces) if enlaces else ""
 
 
+def accion_movil(texto):
+    """Lo que un teléfono puede abrir desde la web. Siempre queda en manos de la persona: marcar, enviar o ir."""
+    original = unicodedata.normalize("NFC", texto).strip().lstrip("¡¿ ").rstrip(". ")
+    t = sin_tildes(original.lower())
+    if len(t) != len(original):
+        original = t
+    t = re.sub(r"^(?:oye\W+)?(?:jlg\W+)?(?:por favor\W+)?", lambda m: " " * len(m.group()), t)
+    trozo = lambda m, n: original[m.start(n):m.end(n)].strip(" .,:;«»\"") if m.group(n) else ""
+
+    m = re.match(r"\s*(?:llama|llamar|marca|marcar)(?:me)?\s+(?:(?:a|al)\s+)?(?:numero\s+)?(.+)$", t)
+    if m:
+        numero = re.sub(r"[^\d+*#]", "", m.group(1))
+        if len(numero) >= 3 and not re.search(r"[a-z]{3}", m.group(1)):
+            return f"📞 Toca para llamar al {numero}.", f"tel:{quote(numero, safe='+*')}"
+        return "📞 Desde la web no puedo ver tus contactos. Dime el número y te preparo la llamada.", None
+    m = (re.match(r"\s*(?:manda|mandar|envia|enviar|escribe|escribir)(?:le)?\s+(?:un\s+)?(?:mensaje|whatsapp|wasap)"
+                  r"(?:\s+(?:por|de)\s+(?:whatsapp|wasap))?(?:\s+(?:a|al)\s+(.+?))?\s+(?:que diga|diciendo|que dice|que)\s*:?\s+(.+)$", t)
+         or re.match(r"\s*dile\s+(?:a|al)\s+(.+?)(?:\s+por\s+(?:whatsapp|wasap))?\s+que\s+(.+)$", t))
+    if m:
+        numero, mensaje = re.sub(r"\D", "", m.group(1) or ""), trozo(m, 2)
+        mensaje = mensaje[:1].upper() + mensaje[1:]
+        numero = "51" + numero if len(numero) == 9 and numero.startswith("9") else numero
+        destino = numero if 10 <= len(numero) <= 15 else ""
+        aviso = "" if destino else f" y elige a {trozo(m, 1)}" if m.group(1) else " y elige el contacto"
+        return f"💬 Mensaje listo: «{mensaje}». Toca para abrir WhatsApp{aviso}.", f"https://wa.me/{destino}?text={quote(mensaje)}"
+    m = re.match(r"\s*(?:como\s+(?:llego|llegar|voy|ir)|llevame|guiame|(?:dame\s+)?(?:la\s+)?ruta|navega(?:r)?)\s+(?:a|al|hasta|para|hacia)\s+(.+)$", t)
+    if m:
+        lugar = trozo(m, 1).rstrip("?! ")
+        return f"🗺️ Toca para ver la ruta: {lugar}.", f"https://www.google.com/maps/dir/?api=1&destination={quote(lugar)}"
+    web = control_pc._orden_web(original)
+    if web:
+        sitio = control_pc._norm(web["sitio"])
+        portada, buscador = control_pc.SITIOS.get(control_pc._OTROS_NOMBRES.get(sitio, sitio), control_pc.SITIOS["google"])
+        if buscador:
+            return f"🔎 Toca para ver {web['busqueda']} en {web['sitio']}.", buscador.format(q=quote(web["busqueda"]))
+    return None, None
+
+
 def en_esta_pc(u):
     """Órdenes al PC: solo la cuenta admin y desde este mismo equipo (ni web, ni ngrok, ni wifi)."""
     return bool(APPS_LOCALES and control_pc.DISPONIBLE and u.es_admin
@@ -2830,9 +2892,12 @@ def chat():
     es_agente = (agente_modo in ("local", "github")) and not es_offline
     por_voz = request.form.get("voz") == "1"
     control_local = en_esta_pc(u)
+    es_movil = request.form.get("movil") == "1" and not control_local
     # A media orden (dictando un mensaje o esperando el «sí»), lo que diga es la respuesta y no otra petición
     a_medias = control_local and (control_pc.en_dialogo(u.id) or control_pc.hay_pendiente(u.id))
     respuesta_app, url_abrir = (None, None) if es_agente or a_medias else intentar_abrir_app(u, texto)
+    if es_movil and not (es_agente or respuesta_app or archivo) and texto:
+        respuesta_app, url_abrir = accion_movil(texto)
     if url_abrir and control_local:
         # La ventana del asistente bloquea las pestañas que nadie pulsó: la abre Windows
         os.startfile(url_abrir)

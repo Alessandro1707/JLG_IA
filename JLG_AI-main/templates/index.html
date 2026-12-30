@@ -536,6 +536,18 @@
     .rep-op { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; font-size: 14.5px; }
     .rep-op input { width: auto !important; accent-color: var(--teal); }
     .rep-lista { display: grid; gap: 8px; margin-bottom: 14px; }
+    .abrir-enlace { display: inline-block; margin-top: 10px; text-decoration: none; color: #0b0b0e !important; }
+    /* Modo voz a pantalla completa (teléfono) */
+    .voz-pantalla { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; align-items: center; gap: 18px;
+      padding: calc(18px + env(safe-area-inset-top)) 22px calc(26px + env(safe-area-inset-bottom)); background: var(--bg); text-align: center; }
+    .voz-pantalla[hidden] { display: none; }
+    .voz-cerrar { align-self: flex-end; }
+    .voz-orbe { margin-top: auto; width: 190px; height: 190px; border-radius: 50%; display: grid; place-items: center; }
+    .voz-orbe .orb { --s: 150px; }
+    .voz-pantalla:not(.activa) .orb { filter: saturate(.35) brightness(.7); animation: none; }
+    .voz-estado { font-family: var(--display); font-size: 20px; font-weight: 600; }
+    .voz-dicho { color: var(--muted); font-size: 15px; min-height: 1.5em; overflow-wrap: anywhere; }
+    .voz-respuesta { margin-bottom: auto; width: 100%; max-width: 520px; max-height: 34dvh; overflow-y: auto; font-size: 17px; line-height: 1.5; overflow-wrap: anywhere; }
     .cupido-fila { display: contents; }
     .topbar { height: auto; min-height: 60px; }
     .top-controls { min-width: 0; }
@@ -666,7 +678,8 @@
     <div class="side-foot">
       <button class="side-item" id="openMemory"><svg><use href="#i-memory"/></svg><span>Mi memoria</span><b id="memCount"></b></button>
       <button class="side-item" type="button" data-gx-abrir><svg><use href="#i-palette"/></svg><span>Personalizar (estilo GX)</span></button>
-      <a class="side-item" href="{{ url_for('pagina_asistente') }}"><svg><use href="#i-mic"/></svg><span>Asistente para tu PC</span></a>
+      <button class="side-item" type="button" id="abrirVoz"><svg><use href="#i-mic"/></svg><span>Hablar con JLG</span></button>
+      <a class="side-item" href="{{ url_for('pagina_asistente') }}"><svg><use href="#i-headset"/></svg><span>Instalar en PC o celular</span></a>
       <a class="side-item" href="{{ url_for('eliminar_cuenta') }}"><svg><use href="#i-lock"/></svg><span>Privacidad y cuenta</span></a>
       {% if usuario.es_admin %}<a class="side-item" href="{{ url_for('ver_reportes') }}"><svg><use href="#i-flag"/></svg><span>Reportes</span></a>{% endif %}
       <div class="user-row">
@@ -891,6 +904,15 @@
     </div>
   </aside>
 </div>
+
+<!-- ============ Modo voz a pantalla completa ============ -->
+<section class="voz-pantalla" id="vozPantalla" hidden aria-label="Hablar con JLG">
+  <button type="button" class="icon-btn voz-cerrar" id="vozCerrar" title="Volver al chat"><svg><use href="#i-close"/></svg></button>
+  <button type="button" class="voz-orbe" id="vozOrbe" aria-label="Hablar o parar"><span class="orb"></span></button>
+  <p class="voz-estado" id="vozEstado" role="status">Toca la esfera para hablar</p>
+  <p class="voz-dicho" id="vozDicho"></p>
+  <div class="voz-respuesta" id="vozRespuesta"></div>
+</section>
 
 <!-- ============ Mostrar algo a la IA desde el teléfono ============ -->
 <dialog class="modal" id="verModal">
@@ -2156,6 +2178,8 @@ async function enviar() {
   fd.append('motor', $('#motorSelect').value);
   fd.append('personalidad', $('#personaSelect').value);
   try { fd.append('tz', Intl.DateTimeFormat().resolvedOptions().timeZone || ''); } catch {}
+  if (esMovil) fd.append('movil', '1');
+  if (handsFree) fd.append('voz', '1');
   fd.append('cupido_tono', state.cupidoTono || 'todos');
   fd.append('cupido_plataforma', $('#cupidoPlataforma')?.value || 'auto');
   if (apiState.motores[$('#motorSelect').value]) fd.append('modelo_api', apiModelSel.value || '');
@@ -2182,6 +2206,7 @@ async function enviar() {
   state.controller = new AbortController();
 
   let acumulado = '';
+  let enlaceAbrir = null;
   let fueAbortado = false;
   try {
     const res = await fetch('/api/chat', { method: 'POST', body: fd, signal: state.controller.signal });
@@ -2198,7 +2223,9 @@ async function enviar() {
     if (urlAbrir) {
       let destino = urlAbrir;
       try { destino = decodeURIComponent(urlAbrir); } catch {}
-      window.open(destino, '_blank', 'noopener,noreferrer');
+      // Tras esperar la respuesta, el navegador suele bloquear la pestaña: queda un botón para abrirla
+      const pestana = esMovil ? null : window.open(destino, '_blank');
+      if (pestana) pestana.opener = null; else enlaceAbrir = destino;
     }
 
     const recHeader = res.headers.get('X-Recordatorio');
@@ -2232,6 +2259,8 @@ async function enviar() {
     row._texto = acumulado || '⚠️ Sin respuesta.';
     if (!fueAbortado) { autoActivarPlan(row._texto); window.gxSonido && window.gxSonido('respuesta'); }
     pintar(row, row._texto);
+    if (enlaceAbrir) row.querySelector('.md').append(botonAbrir(enlaceAbrir));
+    mostrarEnVoz(texto, row._texto, enlaceAbrir);
     modoOcupado(false);
     scrollAbajo();
     if ($('#motorSelect').value !== 'local') {
@@ -2308,8 +2337,72 @@ $('#handsFreeBtn').onclick = () => {
 $('#stopHfBtn').onclick = desactivarManosLibres;
 
 function actualizarEstadoManosLibres(texto) {
-  if (texto) $('#hfLabel').textContent = texto;
+  if (!texto) return;
+  $('#hfLabel').textContent = texto;
+  $('#vozEstado').textContent = texto.split(' · ')[0];
 }
+
+// ---------------------------------------------------------- modo voz a pantalla completa
+let vozUltimaTs = 0, vozBloqueoPantalla = null;
+
+function botonAbrir(url) {
+  const a = document.createElement('a');
+  a.className = 'btn-primary abrir-enlace';
+  if (/^(https?:|tel:)/i.test(url)) a.href = url;
+  a.target = url.startsWith('tel:') ? '_self' : '_blank';
+  a.rel = 'noopener noreferrer';
+  a.textContent = url.startsWith('tel:') ? 'Llamar' : url.includes('//wa.me/') ? 'Abrir WhatsApp' : url.includes('/maps/') ? 'Abrir el mapa' : 'Abrir';
+  return a;
+}
+
+function mostrarEnVoz(dicho, respuesta, enlace) {
+  if ($('#vozPantalla').hidden) return;
+  vozUltimaTs = Date.now();
+  $('#vozDicho').textContent = dicho ? `«${dicho}»` : '';
+  $('#vozRespuesta').innerHTML = renderMD(respuesta || '');
+  if (enlace) $('#vozRespuesta').append(botonAbrir(enlace));
+}
+
+async function vozEmpezar() {
+  $('#vozPantalla').classList.add('activa');
+  vozUltimaTs = Date.now();
+  activarManosLibres();
+  // Con la pantalla apagada el teléfono corta el micrófono
+  try { vozBloqueoPantalla = await navigator.wakeLock?.request('screen'); } catch {}
+}
+function vozParar(texto) {
+  if (handsFree) desactivarManosLibres();
+  $('#vozPantalla').classList.remove('activa');
+  $('#vozEstado').textContent = texto || 'Toca la esfera para hablar';
+  vozBloqueoPantalla?.release?.().catch(() => {});
+  vozBloqueoPantalla = null;
+}
+function vozAbrir() {
+  cerrarSidebarMovil();
+  $('#vozRespuesta').textContent = ''; $('#vozDicho').textContent = '';
+  $('#vozPantalla').hidden = false;
+  // Sin un toque previo, el teléfono no deja usar el sonido: se espera a que toque la esfera
+  if (navigator.userActivation?.hasBeenActive) vozEmpezar(); else vozParar();
+}
+$('#abrirVoz').onclick = vozAbrir;
+$('#vozOrbe').onclick = () => { handsFree ? vozParar() : vozEmpezar(); };
+$('#vozCerrar').onclick = () => { vozParar(); $('#vozPantalla').hidden = true; };
+$('#input').addEventListener('input', () => {
+  if ($('#vozPantalla').hidden || !$('#input').value) return;
+  vozUltimaTs = Date.now();
+  $('#vozDicho').textContent = $('#input').value;
+});
+setInterval(() => {
+  if ($('#vozPantalla').hidden || !handsFree) {
+    if ($('#vozPantalla').classList.contains('activa')) vozParar();
+    return;
+  }
+  if (state.busy || audioTTSActual || speechSynthesis.speaking) vozUltimaTs = Date.now();
+  else if (Date.now() - vozUltimaTs > 90000) vozParar('Me quedé en pausa. Toca para seguir');
+}, 3000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && handsFree && !$('#vozPantalla').hidden) vozParar();
+});
 
 function activarManosLibres() {
   handsFree = true;
@@ -2689,9 +2782,31 @@ cargarMotoresApi();
 cargarConversaciones();
 contarMemoria();
 pintarRecordatorios();
-if (new URLSearchParams(location.search).get('voz') === '1') {
-  setTimeout(() => activarManosLibres(), 350);
-} else {
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+// Lo que llega con «Compartir» desde otra app
+async function recibirCompartido() {
+  try {
+    const caja = await caches.open('compartido');
+    const t = await caja.match('/compartido/texto'), a = await caja.match('/compartido/archivo');
+    const texto = t ? await t.text() : '';
+    if (a) {
+      const b = await a.blob();
+      ponerAdjunto(new File([b], decodeURIComponent(a.headers.get('X-Nombre') || 'compartido'), { type: b.type }));
+    }
+    if (texto) { input.value = texto; input.dispatchEvent(new Event('input')); }
+    await caches.delete('compartido');
+    if (a || texto) mostrarToast('Recibido. Dime qué hago con esto y envíalo.', null, 5000);
+  } catch {}
+}
+
+const entrada = new URLSearchParams(location.search);
+if ([...entrada].length) history.replaceState(null, '', '/');  // al recargar no se repite
+if (entrada.get('persona') === 'cupido') { personaSel.value = 'cupido'; actualizarUIPersona(); }
+if (entrada.get('compartido')) recibirCompartido();
+if (entrada.get('voz') === '1') {
+  esMovil ? vozAbrir() : setTimeout(() => activarManosLibres(), 350);
+} else if (!esMovil) {
   input.focus();
 }
 </script>
