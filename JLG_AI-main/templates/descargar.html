@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#07070a">
+  <title>Descargar JLG IA: asistente de voz para Windows en español</title>
+  <meta name="description" content="Descarga gratis JLG IA para tu PC: di «Oye JLG» y abre programas, busca en internet, escribe, envía WhatsApp y prepara documentos por voz, en español.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="{{ seo.url }}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="JLG IA: asistente de voz para Windows">
+  <meta property="og:description" content="Di «Oye JLG» y maneja tu PC con la voz, en español.">
+  <meta property="og:url" content="{{ seo.url }}">
+  <meta property="og:image" content="{{ seo.base }}{{ url_for('static', filename='icons/icon-512.png') }}">
+{% include '_iconos.html' %}
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script type="application/ld+json">{{ ficha|safe }}</script>
+  <style>
+    .pag { max-width: 760px; margin: 0 auto; padding: 28px 20px 64px; line-height: 1.6; }
+    .pag a { color: var(--lime); }
+    .pag .volver { font-size: 14px; }
+    .portada { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; margin: 34px 0 40px; }
+    .portada h1 { font-family: var(--display); font-weight: 600; font-size: clamp(28px, 7vw, 44px); line-height: 1.12; letter-spacing: -.02em; }
+    .portada p { color: #c9c9d2; font-size: 17px; max-width: 56ch; }
+    .boton { display: inline-block; text-decoration: none; color: #0b0b0e !important; font-size: 16px; padding: 14px 24px; border: 0; cursor: pointer; }
+    .nota { color: var(--muted); font-size: 14px; }
+    .pag h2 { font-family: var(--display); font-weight: 600; font-size: 20px; margin: 36px 0 12px; }
+    .pag li, .pag p.t { color: #c9c9d2; font-size: 15.5px; }
+    .pag ol, .pag ul { padding-left: 22px; } .pag li + li { margin-top: 9px; }
+    .frases { list-style: none; padding: 0 !important; display: grid; gap: 8px; }
+    .frases li { margin: 0 !important; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; color: var(--text); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="auth-body">
+<main class="pag">
+  <a class="volver" href="/">← Ir a JLG IA en la web</a>
+  <section class="portada">
+    <span class="orb" style="--s:72px"></span>
+    <h1>Maneja tu PC diciendo «Oye JLG»</h1>
+    <p>Un asistente de voz en español para Windows. Abre programas, busca, escribe, manda WhatsApp y prepara documentos mientras haces otra cosa.</p>
+    <a class="btn-primary boton" id="bajar" href="{{ url_for('descargar_asistente') }}" download>Descargar para Windows</a>
+    <p class="nota" id="notaPc">Gratis · Windows 10 u 11 · la descarga es de menos de 1 MB y, ya instalado, ocupa unos {{ mb }} MB · para mayores de 18 años</p>
+    <p class="nota" id="notaOtro" hidden>El asistente de voz es solo para Windows. Abre esta página en tu PC para descargarlo.</p>
+  </section>
+
+  <h2>Qué puedes decirle</h2>
+  <ul class="frases">
+    <li>«Oye JLG, pon una canción de Axé Bahía en YouTube»</li>
+    <li>«Oye JLG, abre el bloc de notas y escribe comprar pan»</li>
+    <li>«Oye JLG, dile a mamá que ya voy en camino»</li>
+    <li>«Oye JLG, prepárame un resumen de Machu Picchu en Word»</li>
+  </ul>
+
+  <h2>Cómo instalarlo</h2>
+  <ol>
+    <li>Descarga el archivo, haz clic derecho sobre él y elige <b>Extraer todo</b>.</li>
+    <li>En la carpeta nueva, abre <b>INSTALAR</b>. Tarda entre 5 y 15 minutos.</li>
+    <li>Windows puede avisar de que el editor es desconocido, porque el programa no está firmado. Si lo descargaste de esta página y confías en él, pulsa <b>Más información</b> y <b>Ejecutar de todas formas</b>.</li>
+    <li>Escribe tu nombre y tu clave gratuita de Gemini. El instalador te lleva a la página de Google donde se crea.</li>
+    <li>JLG te saluda. Di «Oye JLG, sube el volumen».</li>
+  </ol>
+
+  <h2>Antes de instalarlo</h2>
+  <ul>
+    <li><b>Micrófono:</b> queda atento a «Oye JLG». Esa frase se reconoce dentro de tu PC; lo que digas después puede enviarse a Google para entenderlo.</li>
+    <li><b>Tu PC:</b> puede abrir programas y archivos. Antes de borrar, enviar, cerrar o apagar, siempre pregunta.</li>
+    <li><b>Tus datos:</b> chats, contactos y clave se guardan en tu PC, no en esta web. Los archivos que le pidas leer se envían a Google.</li>
+    <li><b>Tu clave de Gemini</b> es personal, con un límite gratuito diario que pone Google. No la compartas.</li>
+    <li><b>Para quitarlo,</b> abre <b>DESINSTALAR</b> en la carpeta «JLG IA» de tu usuario.</li>
+  </ul>
+  <p class="t" style="margin-top:12px">Es un proyecto personal y puede equivocarse. El <a href="https://github.com/Alessandro1707/JLG_IA" rel="noopener">código es público</a>. <a href="{{ url_for('privacidad') }}">Política de privacidad</a>.</p>
+
+  <h2>En el teléfono</h2>
+  <p class="t" id="movilTexto">Usa la versión web como si fuera una app: en Chrome, toca <b>⋮</b> y luego <b>Añadir a pantalla de inicio</b>. En iPhone, desde Safari: <b>Compartir</b> y <b>Añadir a inicio</b>.</p>
+  <button type="button" class="btn-primary boton" id="instalarWeb" style="margin-top:12px" hidden>Instalar la app web</button>
+</main>
+<script>
+  const esWindows = /Windows/.test(navigator.userAgent);
+  document.getElementById('notaOtro').hidden = esWindows;
+  let peticion = null;
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); peticion = e; document.getElementById('instalarWeb').hidden = false; });
+  document.getElementById('instalarWeb').onclick = async () => {
+    if (!peticion) return;
+    peticion.prompt();
+    await peticion.userChoice;
+    peticion = null;
+    document.getElementById('instalarWeb').hidden = true;
+  };
+</script>
+</body>
+</html>

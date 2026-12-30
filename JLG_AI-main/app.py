@@ -19,8 +19,9 @@ import subprocess
 import threading
 import time
 import unicodedata
+import zipfile
 from datetime import timedelta
-from functools import wraps
+from functools import lru_cache, wraps
 from html.parser import HTMLParser
 from urllib.error import HTTPError
 from urllib.parse import quote, urlparse
@@ -93,6 +94,7 @@ SISTEMA = platform.system()
 APPS_LOCALES = os.getenv("ENABLE_LOCAL_APPS", "0") == "1" and SISTEMA in ("Windows", "Darwin", "Linux")
 REGISTRO_ABIERTO = os.getenv("ALLOW_REGISTRATION", "1") == "1"
 MODELO_MEMORIA = os.getenv("GEMINI_MEMORY_MODEL", "gemini-3.5-flash-lite")
+MB_INSTALACION = 450  # lo que ocupa el asistente ya instalado, para avisar en la página
 LIMITE_DIARIO = int(os.getenv("LIMITE_DIARIO") or 40)  # mensajes por persona y día; la cuenta admin no tiene
 MAX_HISTORIAL = 30
 MAX_RECUERDOS = 100
@@ -190,7 +192,7 @@ def robots():
 
 @app.get("/sitemap.xml")
 def sitemap():
-    paginas = ["/login"] + (["/registro"] if REGISTRO_ABIERTO else []) + ["/privacidad"]
+    paginas = ["/login"] + (["/registro"] if REGISTRO_ABIERTO else []) + ["/asistente", "/privacidad"]
     urls = "".join(f"<url><loc>{html.escape(url_publica() + p)}</loc></url>" for p in paginas)
     return Response('<?xml version="1.0" encoding="UTF-8"?>\n'
                     f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n',
@@ -402,6 +404,50 @@ def verificar():
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+# ---------------------------------------------------------------- descarga del asistente para Windows
+# Lista cerrada: nada que no esté aquí (claves, chats, contactos) puede acabar en la descarga
+ARCHIVOS_ASISTENTE = (
+    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "autonomo.py", "configurar.py", "control_pc.py",
+    "database.py", "preparar.bat", "preparar_voz.bat", "activar_inicio.bat", "quitar_inicio.bat", "tarea_inicio.ps1",
+    "requirements.txt", "requirements_asistente.txt")
+CARPETAS_ASISTENTE = {"templates": (".html",), "static": (".css", ".js", ".png", ".ico")}
+
+
+@lru_cache(maxsize=1)
+def paquete_asistente():
+    memoria = io.BytesIO()
+    with zipfile.ZipFile(memoria, "w", zipfile.ZIP_DEFLATED) as z:
+        rutas = [os.path.join(BASE_DIR, n) for n in ARCHIVOS_ASISTENTE]
+        for carpeta, tipos in CARPETAS_ASISTENTE.items():
+            for raiz, _, archivos in os.walk(os.path.join(BASE_DIR, carpeta)):
+                rutas += [os.path.join(raiz, a) for a in sorted(archivos) if a.lower().endswith(tipos)]
+        for ruta in rutas:
+            with open(ruta, "rb") as f:
+                datos = f.read()
+            if ruta.endswith(".bat"):  # Windows necesita CRLF, y el servidor puede tenerlos con LF
+                datos = datos.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            z.writestr("Instalar JLG IA/" + os.path.relpath(ruta, BASE_DIR).replace(os.sep, "/"), datos)
+    return memoria.getvalue()
+
+
+@app.get("/asistente")
+def pagina_asistente():
+    base = url_publica()
+    ficha = json.dumps({
+        "@context": "https://schema.org", "@type": "SoftwareApplication", "name": "JLG IA para Windows",
+        "operatingSystem": "Windows 10, Windows 11", "applicationCategory": "UtilitiesApplication", "inLanguage": "es",
+        "url": f"{base}/asistente", "downloadUrl": f"{base}/asistente/descargar",
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "PEN"},
+    }, ensure_ascii=False).replace("<", "\\u003c")
+    return render_template("descargar.html", ficha=ficha, mb=MB_INSTALACION)
+
+
+@app.get("/asistente/descargar")
+def descargar_asistente():
+    return Response(paquete_asistente(), mimetype="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="JLG-IA-Windows.zip"', "X-Robots-Tag": "noindex"})
 
 
 # ---------------------------------------------------------------- privacidad, cuenta, límite y reportes

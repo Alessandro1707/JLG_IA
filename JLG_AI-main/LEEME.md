@@ -46,6 +46,11 @@ Personalidad **💘 Cupido**: pega una captura del chat (Ctrl+V) o cuenta qué p
 (los 5 o uno solo), la app donde hablas y atajos como Primer mensaje, Pedir cita, Rescate o ¿Le gusto?.
 Cada opción sale con su botón **Copiar**.
 
+## Instalar el asistente en otra PC
+La web ofrece la descarga en `/asistente`. El ZIP se arma con la lista cerrada `ARCHIVOS_ASISTENTE` de `app.py`, sin claves ni datos.
+`INSTALAR.bat` lo copia a la carpeta «JLG IA» del usuario, instala Python si falta, y pide el nombre y una clave propia de Gemini.
+Abrirlo de nuevo con una versión más reciente actualiza sin borrar nada. `DESINSTALAR.bat` lo quita.
+
 ## Asistente de voz en segundo plano (Windows)
 Ejecuta `activar_inicio.bat` una vez. Al iniciar sesión en Windows, JLG IA te saluda con la hora y tus pendientes y
 queda atento, sin navegador ni ventana: solo una esfera en la esquina.

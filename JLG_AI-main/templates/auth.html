@@ -58,7 +58,7 @@
         {% elif modo == 'registro' %}
           <p class="auth-switch">¿Ya tienes cuenta? <a href="{{ url_for('login') }}">Inicia sesión</a></p>
         {% endif %}
-        {% if modo == 'login' %}<p class="auth-switch"><a href="{{ url_for('privacidad') }}">Privacidad</a></p>{% endif %}
+        {% if modo == 'login' %}<p class="auth-switch"><a href="{{ url_for('pagina_asistente') }}">Asistente de voz para tu PC</a> · <a href="{{ url_for('privacidad') }}">Privacidad</a></p>{% endif %}
       </main>
     </section>
   </div>

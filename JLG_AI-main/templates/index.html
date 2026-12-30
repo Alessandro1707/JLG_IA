@@ -666,6 +666,7 @@
     <div class="side-foot">
       <button class="side-item" id="openMemory"><svg><use href="#i-memory"/></svg><span>Mi memoria</span><b id="memCount"></b></button>
       <button class="side-item" type="button" data-gx-abrir><svg><use href="#i-palette"/></svg><span>Personalizar (estilo GX)</span></button>
+      <a class="side-item" href="{{ url_for('pagina_asistente') }}"><svg><use href="#i-mic"/></svg><span>Asistente para tu PC</span></a>
       <a class="side-item" href="{{ url_for('eliminar_cuenta') }}"><svg><use href="#i-lock"/></svg><span>Privacidad y cuenta</span></a>
       {% if usuario.es_admin %}<a class="side-item" href="{{ url_for('ver_reportes') }}"><svg><use href="#i-flag"/></svg><span>Reportes</span></a>{% endif %}
       <div class="user-row">

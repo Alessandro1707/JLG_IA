@@ -6,25 +6,12 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-echo Preparando la voz...
-.venv\Scripts\python.exe -m pip install -q --disable-pip-version-check -r requirements_asistente.txt
+call "%~dp0preparar_voz.bat"
 if errorlevel 1 (
-  echo No se pudieron instalar las librerias de voz.
   pause
   exit /b 1
 )
-if exist modelos_voz\vosk-model-small-es-0.42\am\final.mdl goto acceso
-echo Descargando el modelo de voz en espanol, unos 39 MB. Puede tardar unos minutos...
-if not exist modelos_voz mkdir modelos_voz
-curl -fL --retry 3 -o modelos_voz\modelo.zip https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip && tar -xf modelos_voz\modelo.zip -C modelos_voz
-if errorlevel 1 (
-  echo No se pudo descargar el modelo de voz.
-  pause
-  exit /b 1
-)
-del modelos_voz\modelo.zip
 
-:acceso
 set "JLG_DIR=%~dp0"
 set "ACCESO=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\JLG IA.lnk"
 rem Una tarea programada arranca al momento; la carpeta de inicio espera a los demas programas
