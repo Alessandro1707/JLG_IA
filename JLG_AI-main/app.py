@@ -2806,9 +2806,9 @@ def chat():
     if control_local:
         config.system_instruction += (
             "\n\nEstás en la PC del usuario, pero en esta respuesta no puedes actuar sobre ella: "
-            "nunca digas que has abierto, cambiado o hecho algo en el equipo. Pero sí sabes abrir webs, programas y archivos: "
-            "si te pide algo así, no digas que no puedes ni que lo haga por su cuenta; di que no entendiste la orden y pide "
-            "que la repita, por ejemplo «busca una canción en YouTube».")
+            "nunca digas que has abierto, cambiado o hecho algo en el equipo. Contesta con normalidad preguntas y charla. "
+            "Solo si te pide ABRIR algo o manejar la PC, no digas que no puedes ni que lo haga por su cuenta: di que no "
+            "entendiste la orden y pide que la repita, por ejemplo «pon una canción en YouTube».")
 
     def generar():
         trozos = []

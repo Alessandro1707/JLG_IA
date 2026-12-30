@@ -5,6 +5,7 @@ pregunta suya, se transcribe con Gemini. Las órdenes pasan por el mismo chat qu
 Lo único visible es una esfera: clic para hablar o callarlo, clic derecho para el menú.
 """
 import asyncio
+import codecs
 import ctypes
 import hashlib
 import io
@@ -69,20 +70,26 @@ def normal(t):
 
 # ---------------------------------------------------------------- oído
 class Oido:
-    """Recibe bloques de 100 ms. Llama a al_oir(pcm) con lo dicho después de «Oye JLG»."""
+    """Recibe bloques de 100 ms. Llama a al_oir(pcm, palabras) con lo dicho después de «Oye JLG»."""
 
     def __init__(self, modelo, al_oir, al_estado=lambda e: None, al_activar=lambda: None):
         self.modelo, self.al_oir, self.al_estado, self.al_activar = modelo, al_oir, al_estado, al_activar
         self.gramatica = json.dumps([" ".join(CLAVE), "[unk]"])
         self.ruido, self.nivel = 150.0, 0.0
+        # Crear un reconocedor tarda casi medio segundo: se preparan antes y se reutilizan
+        self.rec_clave = vosk.KaldiRecognizer(modelo, HZ, self.gramatica)
+        self.rec_clave.SetWords(True)
+        self.rec_clave.SetPartialWords(True)
+        self.rec_libre = vosk.KaldiRecognizer(modelo, HZ)
+        self.rec_libre.SetWords(True)
         self.previo = deque(maxlen=5)
         self.rec = None
         self.orden = None
-        self.pausa = 11  # bloques de silencio que dan por terminada la orden (1,1 s)
+        self.pausa = 8  # bloques de silencio que dan por terminada la orden (0,8 s)
         self.pedido = None  # segundos de espera si alguien pide escuchar sin la frase
         self.candado = threading.Lock()
 
-    def escuchar(self, espera=6.0, pausa=11):
+    def escuchar(self, espera=6.0, pausa=8):
         self.pausa, self.pedido = pausa, espera
 
     @staticmethod
@@ -99,7 +106,11 @@ class Oido:
 
     def _empezar_orden(self, inicial, espera):
         self.rec = None
-        self.orden = {"pcm": bytearray(inicial), "voz": 0, "silencio": 0, "bloques": 0, "espera": espera, "aviso": False}
+        libre = self.rec_libre
+        libre.Reset()
+        if inicial:
+            libre.AcceptWaveform(bytes(inicial))
+        self.orden = {"libre": libre, "pcm": bytearray(inicial), "voz": 0, "silencio": 0, "bloques": 0, "espera": espera, "aviso": False}
         # Si se dijo todo seguido, la orden ya viene aquí (tras el final de «ge»)
         for i in range(BLOQUE * 2, len(inicial) - BLOQUE, BLOQUE * 2):
             if self._rms(inicial[i:i + BLOQUE * 2]) > max(140.0, self.ruido * 2.5):
@@ -126,9 +137,8 @@ class Oido:
         if self.rec is None:
             if not voz:
                 return
-            self.rec = vosk.KaldiRecognizer(self.modelo, HZ, self.gramatica)
-            self.rec.SetWords(True)
-            self.rec.SetPartialWords(True)
+            self.rec = self.rec_clave
+            self.rec.Reset()
             self.oido, self.quieto = bytearray(b"".join(self.previo)), 0
             if self.oido:
                 self.rec.AcceptWaveform(bytes(self.oido))
@@ -141,7 +151,7 @@ class Oido:
         fin = self._fin_clave(palabras)
         if fin is not None:
             self.al_activar()
-            self.pausa = 11
+            self.pausa = 8
             self._empezar_orden(self.oido[int(fin * HZ) * 2:], 6.0)
         elif self.quieto > 12 or len(self.oido) > HZ * 2 * 40:
             self.rec = None
@@ -158,6 +168,8 @@ class Oido:
     def _seguir_orden(self, pcm, voz):
         o = self.orden
         o["pcm"] += pcm
+        if o["libre"].AcceptWaveform(pcm):
+            o.setdefault("palabras", []).extend(json.loads(o["libre"].Result()).get("result", []))
         o["bloques"] += 1
         if voz:
             o["voz"] += 1
@@ -171,7 +183,8 @@ class Oido:
         if (hablo and o["silencio"] >= self.pausa) or o["bloques"] >= 150 + self.pausa * 5:
             self.orden = None
             self.al_estado("pensando")
-            self.al_oir(bytes(o["pcm"]))
+            palabras = o.get("palabras", []) + json.loads(o["libre"].FinalResult()).get("result", [])
+            self.al_oir(bytes(o["pcm"]), palabras)
         elif not hablo and o["bloques"] >= o["espera"] * 10:
             self.orden = None
             self.al_estado("espera")
@@ -206,6 +219,30 @@ def para_leer(texto):
     return t
 
 
+def frases(trozos, limite=700):
+    """Va soltando frases completas de un texto que llega a trozos; la primera, cuanto antes."""
+    resto, dicho, primera = "", 0, True
+    for trozo in trozos:
+        resto = re.sub(r"```.*?```", " Te dejé el código en el chat. ", resto + trozo, flags=re.S)
+        while "\n---" not in resto and resto.count("```") % 2 == 0:
+            # No corta tras un número («1. Lima», «S/ 3.50») ni deja frases sueltas muy cortas
+            m = re.search(r"^.{12,}?(?:(?<!\d)[.!?…]+[»\"*)]*\s|\n)" + (r"|^.{45,}?[,;:]\s" if primera else ""), resto, re.S)
+            if not m:
+                break
+            frase, resto = resto[:m.end()], resto[m.end():]
+            leida = para_leer(frase)
+            if not leida:
+                continue
+            if dicho + len(leida) > limite:
+                yield "El resto quedó guardado en el chat."
+                return
+            dicho, primera = dicho + len(leida), False
+            yield leida
+    leida = para_leer(resto)
+    if leida:
+        yield leida if dicho + len(leida) <= limite * 1.4 else "El resto quedó guardado en el chat."
+
+
 class Voz:
     def __init__(self, sintetizar):
         self.sintetizar, self.parar, self.candado = sintetizar, threading.Event(), threading.Lock()
@@ -222,20 +259,22 @@ class Voz:
         mp3 = asyncio.run(asyncio.wait_for(self.sintetizar(texto, VOZ), 15))
         if not mp3:
             raise RuntimeError("sin audio")
-        if fija:
+        if fija and (not os.path.isdir(FRASES) or len(os.listdir(FRASES)) < 300):
             os.makedirs(FRASES, exist_ok=True)
             with open(ruta + ".tmp", "wb") as f:
                 f.write(mp3)
             os.replace(ruta + ".tmp", ruta)
         return mp3
 
-    def preparar(self, texto):
+    def preparar(self, texto, fija=False):
         """Pide la voz en segundo plano. Devuelve un futuro que se pasa a decir()."""
         futuro = Future()
+        # Las respuestas cortas a órdenes se repiten mucho: se guardan para que suenen al instante
+        fija = fija or (len(texto) <= 45 and not re.search(r"\d", texto))
 
         def pedir():
             try:
-                futuro.set_result(self._audio(para_leer(texto)))
+                futuro.set_result(self._audio(para_leer(texto), fija))
             except Exception as e:
                 futuro.set_exception(e)
         threading.Thread(target=pedir, daemon=True).start()
@@ -259,7 +298,25 @@ class Voz:
                 self.hablando = False
             return not self.parar.is_set()
 
-    def _reproducir(self, mp3):
+    def decir_partes(self, partes):
+        """Habla frase a frase según llegan: (texto, futuro con el audio). Devuelve False si lo interrumpieron."""
+        with self.candado:
+            self.parar.clear()
+            self.hablando = True
+            try:
+                for texto, futuro in partes:
+                    if self.parar.is_set():
+                        break
+                    try:
+                        self._reproducir(futuro.result(20), recorte=True)
+                    except Exception as e:
+                        print(f"Voz neuronal no disponible: {str(e)[:100]}")
+                        self._voz_windows(texto)
+            finally:
+                self.hablando = False
+            return not self.parar.is_set()
+
+    def _reproducir(self, mp3, recorte=False):
         mci = ctypes.windll.winmm.mciSendStringW
 
         def orden(cmd):
@@ -278,7 +335,10 @@ class Voz:
                 if not self.primera_vez:
                     self.primera_vez = True
                     print(f"{datetime.now():%d/%m %H:%M:%S} primer sonido del saludo")
-                while orden("status jlg mode") == "playing" and not self.parar.wait(0.05):
+                # Cada audio acaba con casi un segundo de silencio: entre frases se recorta
+                fin = int(orden("status jlg length")) - 600 if recorte else 10**9
+                while (orden("status jlg mode") == "playing" and int(orden("status jlg position")) < fin
+                       and not self.parar.wait(0.04)):
                     pass
             finally:
                 orden("close jlg")
@@ -389,16 +449,17 @@ class Cerebro:
                       if hoy else "No tienes pendientes para hoy.")
         return f"{hola}, {self.nombre}.", " ".join(partes)
 
-    def transcribir(self, pcm):
-        rec = vosk.KaldiRecognizer(self.vosk, HZ)
-        rec.SetWords(True)
-        rec.AcceptWaveform(pcm + b"\0" * HZ)
-        r = json.loads(rec.FinalResult())
-        local = r.get("text", "").strip()
+    def transcribir(self, pcm, palabras=None):
+        if palabras is None:
+            rec = vosk.KaldiRecognizer(self.vosk, HZ)
+            rec.SetWords(True)
+            rec.AcceptWaveform(pcm + b"\0" * HZ)
+            palabras = json.loads(rec.FinalResult()).get("result", [])
+        local = " ".join(p["word"] for p in palabras).strip()
         if not local:
             return ""
         # Las órdenes simples que se oyeron con claridad no salen de esta PC
-        confianza = [p["conf"] for p in r["result"]]
+        confianza = [p["conf"] for p in palabras]
         numerado = cifras(local)
         espera_si, dictando = self.pc.hay_pendiente(self.uid), self.pc.espera_numero(self.uid)
         if espera_si:
@@ -408,7 +469,8 @@ class Cerebro:
         dudoso = espera_si and self.pc.es_si(local)
         # «novecientos treinta y tres» lo convierte mejor Gemini
         dudoso = dudoso or (dictando and re.search(r"\w+cientos|\bciento\b|\bmil\b", local) is not None)
-        if min(confianza) >= 0.75 and not dudoso and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
+        # Si encaja entera con una orden conocida, basta menos claridad (lo delicado pregunta igualmente)
+        if min(confianza) >= 0.5 and not dudoso and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
             return numerado
         if min(confianza) >= 0.85 and not dudoso:  # se oyó con claridad: no hace falta subir el audio
             return numerado
@@ -464,19 +526,26 @@ class Cerebro:
                 self.s.db.session.commit()
 
     def preguntar(self, texto):
+        return "".join(self.preguntar_en_directo(texto))
+
+    def preguntar_en_directo(self, texto):
+        """La respuesta según se va escribiendo. Hay que recorrerla entera para que quede guardada."""
         datos = {"message": texto, "voz": "1"}
         if self.conv:
             datos["conversacion_id"] = str(self.conv)
         r = self.cliente.post("/api/chat", data=datos, content_type="multipart/form-data")
-        cuerpo = r.get_data(as_text=True)
         if r.status_code != 200:
-            print(f"Chat {r.status_code}: {cuerpo[:200]}")
+            print(f"Chat {r.status_code}: {r.get_data(as_text=True)[:200]}")
             self.conv = None
-            return "Tuve un problema para responder. Inténtalo otra vez."
+            yield "Tuve un problema para responder. Inténtalo otra vez."
+            return
         self.conv = r.headers.get("X-Conversacion-Id") or self.conv
         if r.headers.get("X-Recordatorio"):
             self.recordar(json.loads(unquote(r.headers["X-Recordatorio"])))
-        return cuerpo
+        letras = codecs.getincrementaldecoder("utf-8")("replace")
+        for bloque in r.iter_encoded():
+            yield letras.decode(bloque)
+        r.close()
 
 
 _NUM = {n: i for i, n in enumerate(
@@ -526,8 +595,10 @@ class Asistente:
 
     def decir(self, texto, **opciones):
         self.poner("hablando")
-        seguido = self.voz.decir(texto, **opciones)
-        if self.estado == "hablando":
+        self._tras_hablar(texto, self.voz.decir(texto, **opciones))
+
+    def _tras_hablar(self, texto, seguido):
+        if self.estado in ("hablando", "pensando"):
             self.poner("silenciado" if self.silenciado else "espera" if self.oido else "iniciando")
         # Si termina preguntando, se puede contestar sin repetir «Oye JLG»
         if seguido and self.oido and not self.silenciado and re.search(r"(\?|dime cu[aá]l[^.\n]*[.»]*)\s*$", para_leer(texto), re.I):
@@ -535,10 +606,10 @@ class Asistente:
             if self.cerebro.pc.espera_numero(self.cerebro.uid):
                 self.oido.escuchar(12, 25)  # al dictar un número se hacen pausas
             else:
-                self.oido.escuchar(8 if self.cerebro.pc.en_dialogo(self.cerebro.uid) else 6, 13)
+                self.oido.escuchar(8 if self.cerebro.pc.en_dialogo(self.cerebro.uid) else 6, 10)
 
-    def atender(self, pcm):
-        texto = self.cerebro.transcribir(pcm)
+    def atender(self, pcm, palabras=None):
+        texto = self.cerebro.transcribir(pcm, palabras)
         if len(normal(texto)) < 2:
             if self.cerebro.pc.hay_pendiente(self.cerebro.uid):
                 self.decir("No te oí bien. ¿Lo hago?")
@@ -554,13 +625,55 @@ class Asistente:
             self.decir("Apago el micrófono. Para activarlo, haz clic en la esfera.")
             self.silenciar(True)
         else:
-            espera = threading.Timer(5, lambda: self.voz.decir("Dame un momento."))
-            espera.start()
+            self.responder(texto)
+
+    def responder(self, texto):
+        """Piensa y habla a la vez: cada frase se prepara mientras suena la anterior."""
+        listas, completo = queue.Queue(), []
+
+        def pensar():
+            def trozos():
+                for t in self.cerebro.preguntar_en_directo(texto):
+                    if t.startswith("🔎 *"):  # va a buscar en internet, que tarda
+                        listas.put(("Lo busco en internet.", self.voz.preparar("Lo busco en internet.", fija=True)))
+                    completo.append(t)
+                    yield t
+            llegan = trozos()
             try:
-                respuesta = self.cerebro.preguntar(texto)
+                for frase in frases(llegan):
+                    if not self.voz.parar.is_set():
+                        listas.put((frase, self.voz.preparar(frase)))
+                for _ in llegan:  # aunque ya no se lea, se termina para que quede guardada
+                    pass
+            except Exception as e:
+                print(f"Error al responder: {type(e).__name__}: {str(e)[:200]}")
+                listas.put(("Tuve un problema para responder.", self.voz.preparar("Tuve un problema para responder.", fija=True)))
             finally:
-                espera.cancel()
-            self.decir(respuesta)
+                listas.put(None)
+
+        def partes():
+            avisado = False
+            while True:
+                try:
+                    parte = listas.get(timeout=1 if avisado else 4)
+                except queue.Empty:
+                    if not avisado:
+                        avisado = True
+                        yield "Dame un momento.", self.voz.preparar("Dame un momento.", fija=True)
+                    elif self.voz.parar.is_set():
+                        return
+                    continue
+                if parte is None:
+                    return
+                self.poner("hablando")
+                yield parte
+
+        self.voz.parar.clear()
+        hilo = threading.Thread(target=pensar, daemon=True)
+        hilo.start()
+        seguido = self.voz.decir_partes(partes())
+        hilo.join(60)  # la siguiente orden espera a que esta quede guardada
+        self._tras_hablar("".join(completo), seguido)
 
     def trabajar(self):
         try:
@@ -595,7 +708,7 @@ class Asistente:
                 return
             if saludo:
                 saludo.join()
-            self.oido = Oido(modelo, lambda pcm: self.cola.put(("orden", pcm)), self.poner, self.voz.callar)
+            self.oido = Oido(modelo, lambda *oido: self.cola.put(("orden", oido)), self.poner, self.voz.callar)
         except Exception as e:
             print(f"No pude arrancar: {e}")
             ctypes.windll.user32.MessageBoxW(0, f"JLG IA no pudo arrancar:\n{str(e)[:300]}", "JLG IA", 0x10)
@@ -610,7 +723,7 @@ class Asistente:
             tipo, dato = self.cola.get()
             try:
                 if tipo == "orden":
-                    self.atender(dato)
+                    self.atender(*dato)
                 elif tipo == "encargo":
                     self.contar_encargo(*dato)
                 else:
@@ -649,10 +762,16 @@ class Asistente:
                 time.sleep(0.2)
                 continue
             try:
-                with sd.RawInputStream(samplerate=HZ, blocksize=BLOQUE, channels=1, dtype="int16") as mic:
+                # Con cola, si el reconocimiento se retrasa un momento no se pierde ni una sílaba
+                sonido = queue.Queue()
+                with sd.RawInputStream(samplerate=HZ, blocksize=BLOQUE, channels=1, dtype="int16",
+                                       callback=lambda datos, *_: sonido.put(bytes(datos))):
                     avisado = False
                     while not self.silenciado:
-                        self.oido.bloque(bytes(mic.read(BLOQUE)[0]))
+                        try:
+                            self.oido.bloque(sonido.get(timeout=5))
+                        except queue.Empty:
+                            raise RuntimeError("dejó de llegar sonido")
             except Exception as e:
                 print(f"Micrófono: {str(e)[:120]}")
                 if not avisado:
