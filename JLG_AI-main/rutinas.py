@@ -131,7 +131,7 @@ def responder(d, texto, pedir_json):
 def traducir(dictado, nombre, pedir_json):
     datos = pedir_json(PROMPT % (f"La rutina se llama «{nombre}» y el dictado son solo sus pasos: es_rutina es true.\n" if nombre else "", dictado[:1500])) if pedir_json else None
     if not isinstance(datos, dict):
-        return _preguntar("⚠️ Gemini no respondió. Repíteme los pasos en un momento. ¿Qué hago?", "pasos_rutina", nombre) if nombre else [{"accion": "sin_respuesta"}]
+        return _preguntar(f"⚠️ {pc.explicar_fallo()} Cuando quieras, repíteme los pasos. ¿Qué hago?", "pasos_rutina", nombre) if nombre else [{"accion": "sin_respuesta"}]
     if not nombre and datos.get("es_rutina") is not True:
         return []
     nombre = nombre or " ".join(pc._norm(datos.get("nombre")).split()[:5])

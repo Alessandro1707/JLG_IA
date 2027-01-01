@@ -56,6 +56,10 @@ La web ofrece la descarga en `/asistente`. El ZIP se arma con la lista cerrada `
 `INSTALAR.bat` lo copia a la carpeta «JLG IA» del usuario, instala Python si falta, y pide el nombre y una clave propia de Gemini.
 Abrirlo de nuevo con una versión más reciente actualiza sin borrar nada. `DESINSTALAR.bat` lo quita.
 
+### Reportes de problemas
+Clic derecho en la esfera → «Reportar un problema…», o «reporta un problema». La persona ve el texto exacto antes de enviarlo; del registro
+solo salen líneas técnicas ya limpias (`reportar.py`). Llegan sin cuenta ni nombre a `/reportes`, que solo ve la cuenta administradora.
+
 ### Publicar una versión nueva del asistente
 Sube el número de `version.json` y resume las novedades en una frase (JLG la lee en voz alta). Sin cambiar el número, nadie recibe la
 actualización. Cada asistente mira `/asistente/version` una vez al día y pregunta antes de instalar; también con «busca actualizaciones»

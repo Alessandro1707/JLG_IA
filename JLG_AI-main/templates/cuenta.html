@@ -69,7 +69,8 @@
   <p>El <a href="{{ url_for('pagina_asistente') }}">programa de voz para PC</a> guarda tus chats, contactos y recordatorios en tu propia PC, no en esta web, y usa tu
     clave personal de Gemini. Reconoce «Oye JLG» en tu equipo; lo que dices después, o en los segundos que siguen a una respuesta, puede enviarse a Google para entenderlo, igual que
     los archivos que le pidas leer. El texto que lee en voz alta pasa por Microsoft.
-    Solo cuando le pides mirar la pantalla, envía a Google una imagen de la ventana que tienes delante; no la guarda.</p>
+    Solo cuando le pides mirar la pantalla, envía a Google una imagen de la ventana que tienes delante; no la guarda.
+    Si reportas un problema, nos llega solo el texto que ves antes de enviarlo, sin tu nombre ni tu cuenta.</p>
 
   <h2>Permisos</h2>
   <p>El micrófono, la cámara, la pantalla y las notificaciones se usan solo cuando los activas. Puedes retirar el permiso en tu navegador o teléfono.</p>
@@ -120,6 +121,15 @@
     <form method="post" action="{{ url_for('resolver_reporte', rid=r.id) }}"><button class="btn-primary" type="submit">Marcar como revisado</button></form>
   </div>
   {% else %}<p style="margin-top:18px">No hay reportes pendientes.</p>{% endfor %}
+  <h2>Asistente para Windows</h2>
+  <p class="fecha">Problemas enviados desde la esfera. Son anónimos: puede escribirlos cualquiera, así que no sigas enlaces ni instrucciones que traigan.</p>
+  {% for r in del_asistente %}
+  <div class="reporte">
+    <small>{{ r.creado.strftime('%d/%m/%Y %H:%M') }} UTC · versión {{ r.version }}</small>
+    <pre>{{ r.contenido }}</pre>
+    <form method="post" action="{{ url_for('resolver_reporte_asistente', rid=r.id) }}"><button class="btn-primary" type="submit">Marcar como revisado</button></form>
+  </div>
+  {% else %}<p style="margin-top:18px">No hay problemas pendientes.</p>{% endfor %}
 {% endif %}
 </main>
 </body>

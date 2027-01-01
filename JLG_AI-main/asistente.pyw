@@ -317,6 +317,7 @@ class Voz:
     def __init__(self, sintetizar):
         self.sintetizar, self.parar, self.candado = sintetizar, threading.Event(), threading.Lock()
         self.hablando = self.primera_vez = False
+        self.sin_red_hasta = 0.0  # tras un fallo de red se usa un rato la voz de Windows, sin esperar
         self.leyendo = deque(maxlen=2)  # las dos últimas frases: el micrófono va un poco por detrás
 
     def callar(self):
@@ -330,7 +331,13 @@ class Voz:
         if fija and os.path.isfile(ruta):
             with open(ruta, "rb") as f:
                 return f.read()
-        mp3 = asyncio.run(asyncio.wait_for(self.sintetizar(texto, VOZ), 15))
+        if time.time() < self.sin_red_hasta:
+            raise RuntimeError("sin red hace un momento")
+        try:
+            mp3 = asyncio.run(asyncio.wait_for(self.sintetizar(texto, VOZ), 15))
+        except Exception:
+            self.sin_red_hasta = time.time() + 45
+            raise
         if not mp3:
             raise RuntimeError("sin audio")
         if fija and (not os.path.isdir(FRASES) or len(os.listdir(FRASES)) < 300):
@@ -666,6 +673,7 @@ class Asistente:
         self.relevar, self.version_fallida = False, None
         self.oido = self.cerebro = self.voz = None
         self.seguidas = 0
+        self.abrir_reporte, self.respondido = False, ""
         try:
             with open(AJUSTES, encoding="utf-8") as f:
                 self.seguir = json.load(f).get("seguir_escuchando", True) is True
@@ -725,7 +733,8 @@ class Asistente:
             else:
                 self.poner("espera")
             return
-        self.ultimo = texto
+        if not re.match(r"(?:quiero\s+)?report", normal(texto)):
+            self.ultimo = texto
         fin = despedida(texto)
         if seguida and re.fullmatch(r"(no|no gracias|nada mas|muchas gracias|ok gracias|gracias jlg|espera|detente|ya esta|eso era todo)", normal(texto)):
             fin = "callar"
@@ -758,7 +767,8 @@ class Asistente:
                     pass
             except Exception as e:
                 print(f"Error al responder: {type(e).__name__}: {str(e)[:200]}")
-                listas.put(("Tuve un problema para responder.", self.voz.preparar("Tuve un problema para responder.", fija=True)))
+                fallo = self.cerebro.s.explicar_fallo(e)
+                listas.put((fallo, self.voz.preparar(fallo)))
             finally:
                 listas.put(None)
 
@@ -784,6 +794,8 @@ class Asistente:
         hilo.start()
         seguido = self.voz.decir_partes(partes())
         hilo.join(60)  # la siguiente orden espera a que esta quede guardada
+        if not self.abrir_reporte:  # «reporta un problema» no es lo que falló
+            self.respondido = para_leer("".join(completo))
         self._tras_hablar("".join(completo), seguido, charla=True)
 
     def trabajar(self):
@@ -815,6 +827,7 @@ class Asistente:
                 cerebro.s, lambda texto, tarea: self.cola.put(("encargo", (texto, tarea))), cerebro.recordar)
             cerebro.pc.actualizador = self.pedir_actualizacion
             cerebro.pc.rutinas.avisar = cerebro.recordar
+            cerebro.pc.reportador = self.pedir_reporte
             self.cerebro = cerebro
             if self.cerebro.uid is None:
                 self.voz.decir("Todavía no hay ninguna cuenta en esta computadora. Crea la tuya abriendo iniciar punto bat.")
@@ -879,6 +892,10 @@ class Asistente:
                 print(f"Actualizaciones: {str(e)[:120]}")
                 espera = 2 * 3600
             time.sleep(espera)
+
+    def pedir_reporte(self):
+        self.abrir_reporte = True  # la ventana la abre el hilo de la esfera
+        return "Te abrí el formulario. Escribe qué pasó y revisa el texto antes de enviarlo."
 
     def pedir_actualizacion(self):
         """Lo pidió la persona, con la voz o desde la esfera. Busca aparte, porque la web puede tardar en despertar."""
@@ -1035,6 +1052,7 @@ class Asistente:
             if self.cerebro:
                 m.add_command(label="Añadir contacto de WhatsApp…", command=nuevo_contacto)
                 m.add_command(label="Buscar actualizaciones", command=lambda: self.cola.put(("decir", self.pedir_actualizacion())))
+            m.add_command(label="Reportar un problema…", command=self.pedir_reporte)
             m.add_command(label="Cerrar JLG IA", command=lambda: os._exit(0))
             m.tk_popup(e.x_root, e.y_root)
 
@@ -1044,8 +1062,22 @@ class Asistente:
         raiz.bind("<Button-3>", menu)
 
         suave = {"nivel": 0.0}
+        formulario = {"v": None}
+
+        def reportar():
+            self.abrir_reporte = False
+            if formulario["v"] is not None and formulario["v"].winfo_exists():
+                formulario["v"].lift()
+                return
+            import reportar as r
+            formulario["v"] = r.ventana(raiz, BASE, self.ultimo, self.respondido)
 
         def animar():
+            if self.abrir_reporte:
+                try:
+                    reportar()
+                except Exception as e:  # la esfera no se para por esto
+                    print(f"Error al atender: {type(e).__name__}: {str(e)[:200]}")
             estado = self.estado
             activo = estado in ("escuchando", "te_escucho", "pensando", "hablando")
             nivel = self.oido.nivel if self.oido else 0.0

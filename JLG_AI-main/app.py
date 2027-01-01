@@ -68,7 +68,7 @@ from sqlalchemy.exc import IntegrityError
 
 from werkzeug.security import generate_password_hash
 
-from database import (Conversacion, Imagen, Mensaje, Recuerdo, RegistroPendiente, Reporte, Uso, Usuario, ahora, database_url, db,
+from database import (Conversacion, Imagen, Mensaje, Recuerdo, RegistroPendiente, Reporte, ReporteAsistente, Uso, Usuario, ahora, database_url, db,
                       importar_historial_antiguo, init_db)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -434,7 +434,7 @@ def logout():
 # ---------------------------------------------------------------- descarga del asistente para Windows
 # Lista cerrada: nada que no esté aquí (claves, chats, contactos) puede acabar en la descarga
 ARCHIVOS_ASISTENTE = (
-    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "actualizar.py", "autonomo.py", "rutinas.py", "esfera.py", "version.json", "configurar.py", "control_pc.py",
+    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "actualizar.py", "autonomo.py", "rutinas.py", "reportar.py", "esfera.py", "version.json", "configurar.py", "control_pc.py",
     "database.py", "preparar.bat", "preparar_voz.bat", "activar_inicio.bat", "quitar_inicio.bat", "tarea_inicio.ps1",
     "requirements.txt", "requirements_asistente.txt")
 CARPETAS_ASISTENTE = {"templates": (".html",), "static": (".css", ".js", ".png", ".ico")}
@@ -576,7 +576,45 @@ def ver_reportes():
         abort(404)
     filas = db.session.query(Reporte, Usuario.email).join(Usuario, Usuario.id == Reporte.usuario_id).order_by(
         Reporte.id.desc()).limit(200).all()
-    return render_template("cuenta.html", pagina="reportes", reportes=filas)
+    del_asistente = ReporteAsistente.query.order_by(ReporteAsistente.id.desc()).limit(200).all()
+    return render_template("cuenta.html", pagina="reportes", reportes=filas, del_asistente=del_asistente)
+
+
+_reportes_ip = {}  # dirección -> momentos de sus últimos reportes; solo en memoria, no se guarda
+
+
+@app.post("/asistente/reportar")
+def reportar_asistente():
+    """Lo envía el programa de Windows, sin cuenta. Por eso es poco, corto y con tope."""
+    if not request.is_json or (request.content_length or 0) > 30_000:
+        return jsonify({"error": "Formato no válido."}), 400
+    datos = request.get_json(silent=True)
+    contenido = str(datos.get("contenido") or "").strip() if isinstance(datos, dict) else ""
+    if not contenido:
+        return jsonify({"error": "Falta explicar qué pasó."}), 400
+    # El primer valor es quien llama. Se puede falsear, pero el tope diario de abajo es para todos
+    ip, t = (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip(), time.time()
+    for k in [k for k, v in _reportes_ip.items() if v[-1] < t - 3600]:
+        del _reportes_ip[k]
+    if (len([x for x in _reportes_ip.get(ip, []) if x > t - 3600]) >= 5
+            or ReporteAsistente.query.filter(ReporteAsistente.creado > ahora() - timedelta(days=1)).count() >= 100
+            or ReporteAsistente.query.count() >= 1000):
+        return jsonify({"error": "Ya hay muchos reportes. Prueba más tarde."}), 429
+    _reportes_ip.setdefault(ip, []).append(t)
+    version = re.sub(r"[^\d.]", "", str(datos.get("version") or ""))[:20] or "?"
+    db.session.add(ReporteAsistente(version=version, contenido=contenido.replace("\x00", "")[:6000]))
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+@app.post("/reportes/asistente/<int:rid>/revisado")
+@login_requerido
+def resolver_reporte_asistente(rid):
+    if not usuario_actual().es_admin:
+        abort(404)
+    ReporteAsistente.query.filter_by(id=rid).delete()
+    db.session.commit()
+    return redirect(url_for("ver_reportes"))
 
 
 @app.post("/reportes/<int:rid>/revisado")
@@ -2702,6 +2740,57 @@ def error_reintentable(e):
     return any(c in s for c in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "INTERNAL", "504", "DEADLINE"))
 
 
+_ultimo_fallo = {"error": None, "cuando": 0.0, "tipo": "", "dicho": 0.0}
+SIN_IA = "Mientras tanto todavía puedo abrir programas y archivos, cambiar el volumen y el brillo, y hacer tus rutinas."
+
+
+def anotar_fallo(e):
+    _ultimo_fallo.update(error=e, cuando=time.time())
+
+
+def hay_internet():
+    for destino in (("1.1.1.1", 443), ("generativelanguage.googleapis.com", 443)):
+        try:
+            socket.create_connection(destino, 2).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def tipo_fallo(e):
+    s = str(e)
+    if "API_KEY_INVALID" in s or "API key not valid" in s or "API key expired" in s or "PERMISSION_DENIED" in s or "UNAUTHENTICATED" in s:
+        return "clave"
+    if "429" in s or "RESOURCE_EXHAUSTED" in s:
+        return "cuota_dia" if "PerDay" in s else "cuota_minuto" if "PerMinute" in s else "cuota"
+    if not hay_internet():
+        return "internet"
+    return "saturado" if error_reintentable(e) else "otro"
+
+
+def explicar_fallo(e=None):
+    """Para el asistente de voz: qué pasa, qué puede hacer la persona y qué sigue funcionando."""
+    if e is None:
+        e = _ultimo_fallo["error"] if time.time() - _ultimo_fallo["cuando"] < 90 else TimeoutError("timed out")
+    tipo = tipo_fallo(e)
+    que, mas = {
+        "internet": ("No tengo internet, así que no puedo pensar respuestas.", SIN_IA),
+        "cuota_dia": ("Se acabó lo gratis de Gemini por hoy.", "Se renueva mañana. " + SIN_IA),
+        "cuota_minuto": ("Vamos muy rápido para el plan gratis de Gemini.", "Espera un minuto y repítemelo."),
+        "cuota": ("Se acabó lo gratis de Gemini por ahora.", "Prueba en un minuto; si sigue igual, se renueva mañana. " + SIN_IA),
+        "clave": ("Google no acepta tu clave de Gemini.", "Abre INSTALAR otra vez para poner una nueva."),
+        "saturado": ("Gemini no responde a tiempo.", "Repítemelo en un momento."),
+        "otro": ("Algo falló al responder.", "Repítemelo. Si vuelve a pasar, haz clic derecho en la esfera y elige Reportar un problema."),
+    }[tipo]
+    repetido = tipo == _ultimo_fallo["tipo"] and time.time() - _ultimo_fallo["dicho"] < 600
+    _ultimo_fallo.update(tipo=tipo, dicho=time.time())
+    return que if repetido and tipo in ("internet", "cuota_dia", "cuota") else f"{que} {mas}"
+
+
+control_pc.explicar_fallo = explicar_fallo
+
+
 def mensaje_error(e):
     s = str(e)
     if "429" in s or "RESOURCE_EXHAUSTED" in s:
@@ -2746,6 +2835,7 @@ def generar_simple(contenidos, config=None, primero=None):
             if not error_reintentable(e):
                 break
             marcar_caido(m)
+    anotar_fallo(error)
     raise error
 
 
@@ -3305,7 +3395,7 @@ def chat():
                         if trozos or not error_reintentable(e):
                             break
                 if ultimo_error:
-                    aviso = "\n\n⚠️ " + mensaje_error(ultimo_error)
+                    aviso = "\n\n⚠️ " + (explicar_fallo(ultimo_error) if por_voz and control_local else mensaje_error(ultimo_error))
                     trozos.append(aviso)
                     yield aviso
                 elif fuentes:

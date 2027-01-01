@@ -126,6 +126,15 @@ class Reporte(db.Model):
     creado = db.Column(db.DateTime(timezone=True), default=ahora)
 
 
+class ReporteAsistente(db.Model):
+    """Problemas que envía quien usa el asistente de Windows. Sin cuenta ni dirección: no se sabe de quién son."""
+    __tablename__ = "reportes_asistente"
+    id = db.Column(db.Integer, primary_key=True)
+    version = db.Column(db.String(20), nullable=False)
+    contenido = db.Column(db.Text, nullable=False)
+    creado = db.Column(db.DateTime(timezone=True), default=ahora)
+
+
 class Imagen(db.Model):
     """Imágenes creadas. En el servidor el disco se vacía en cada reinicio: aquí no se pierden."""
     __tablename__ = "imagenes"

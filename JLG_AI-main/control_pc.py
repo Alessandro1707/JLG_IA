@@ -546,7 +546,12 @@ def captura():
 # preparar_*() no toca nada: devuelve (lo que se va a hacer, función que lo hace). La función queda
 # guardada con los datos ya resueltos y solo la ejecuta un «sí» de la persona. La IA no puede darlo.
 SEGUNDOS_PARA_CONFIRMAR = 45
+reportador = None  # función del asistente de voz que abre el formulario para reportar un problema
 actualizador = None  # función del asistente de voz que busca una versión nueva y la ofrece
+def explicar_fallo():  # app.py la cambia por una que distingue sin internet, sin cuota…
+    return "Gemini no respondió a tiempo. Repítemelo en un momento."
+
+
 gestor = None  # modo autónomo (autonomo.Gestor); lo pone el asistente de voz
 _dialogos = {}  # uid -> mensaje o contacto a medias, mientras se preguntan los datos que faltan
 _pendientes = {}  # uid -> (vence, [(descripción, función)])
@@ -967,7 +972,8 @@ ACCIONES = {
     # La responde el chat con la imagen delante (app.py); aquí solo se llega sin el asistente de voz
     "pantalla": lambda uid, a: "👀 Mirar la pantalla solo lo hago desde el asistente de voz.",
     "web": lambda uid, a: abrir_web(str(a.get("sitio") or ""), a.get("busqueda"), bool(a.get("reproducir"))),
-    "sin_respuesta": lambda uid, a: "⚠️ Gemini no respondió a tiempo y no hice nada. Repítemelo en un momento.",
+    "sin_respuesta": lambda uid, a: f"⚠️ No hice nada. {explicar_fallo()}",
+    "reportar": lambda uid, a: reportador() if reportador else "Los problemas del asistente se reportan desde su esfera, con clic derecho.",
     "no_permitido": lambda uid, a: NO_PERMITIDO,
     "correo": borrador_correo,
     "tarea": encargar,
@@ -1011,7 +1017,7 @@ Si es una pregunta que solo quiere saber algo (noticias, resultados, datos) sin 
 Responde JSON: {"acciones":[...]}"""
 
 _PISTAS = re.compile(
-    r"\b(actualiz\w+|version|pantalla|mira\w*|lee\w*|esto|este|esta|error|traduc\w+|explica\w*|respond\w+|contest\w+|copia\w*|youtube|yutub|google|spotify|netflix|tiktok|navegador|internet|pestan\w+|pagina|web|cancion\w*|musica|videos?|"
+    r"\b(report\w+|actualiz\w+|version|pantalla|mira\w*|lee\w*|esto|este|esta|error|traduc\w+|explica\w*|respond\w+|contest\w+|copia\w*|youtube|yutub|google|spotify|netflix|tiktok|navegador|internet|pestan\w+|pagina|web|cancion\w*|musica|videos?|"
     r"reproduc\w+|escuchar|abr\w+|abre\w*|inicia\w*|lanza\w*|ejecuta\w*|busca\w*|encuentra\w*|encontra\w*|donde (esta|deje|guarde)|escrib\w+|teclea\w*|"
     r"pon\w*|sub\w+|baj\w+|aument\w+|reduc\w+|minimiz\w+|maximiz\w+|ventanas?|escritorio|brillo|volumen|captur\w+|pantallazo|"
     r"muestra\w*|trae\w*|cambia\w*|pasa\w*|cierr\w+|cerrar|borr\w+|elimin\w+|muev\w+|mover|renombr\w+|envia\w*|manda\w*|"
@@ -1080,6 +1086,8 @@ def _orden_simple(t):
         return {"accion": "bloquear"}
     if re.fullmatch(r"(?:busca|buscar|hay|instala|revisa si hay|mira si hay)\s+(?:una\s+|la\s+|las\s+|alguna\s+)?(?:actualizacion(?:es)?|version nueva|nueva version)|actualizate|actualiza(?:r)? jlg", t):
         return {"accion": "actualizar"}
+    if re.fullmatch(r"(?:quiero\s+)?report(?:a|ar|alo)(?:\s+(?:un|el|este|ese|esto|eso)(?:\s+(?:problema|error|fallo))?)?", t):
+        return {"accion": "reportar"}
     if re.fullmatch(r"(?:como|que tal) (?:vas|va)(?: (?:con )?(?:la tarea|el encargo|eso))?|(?:ya )?terminaste|cuanto (?:te )?falta|que estas haciendo", t):
         return {"accion": "estado_tarea"}
     if re.fullmatch(r"cancela(?:r|lo)?(?:\s+(?:el|la|eso|lo)(?:\s+(?:apagado|reinicio|orden|tarea|encargo))?)?|para (?:la tarea|el encargo)", t):

@@ -121,7 +121,7 @@ class Gestor:
                 return None
             if d is None:
                 hecho = f" Alcancé a guardar {os.path.basename(t.creado)}." if t.creado else ""
-                return "No pude terminar el encargo porque Gemini no responde o se agotó la cuota." + hecho
+                return f"No pude terminar el encargo. {self.s.explicar_fallo()}" + hecho
             h, args = str(d.get("herramienta") or ""), d.get("args") if isinstance(d.get("args"), dict) else {}
             t.paso = str(d.get("paso") or h)[:80]
             print(f"[tarea] {len(t.pasos) + 1}. {h} {json.dumps(args, ensure_ascii=False)[:160]}", flush=True)
