@@ -126,6 +126,16 @@ class Reporte(db.Model):
     creado = db.Column(db.DateTime(timezone=True), default=ahora)
 
 
+class Imagen(db.Model):
+    """Imágenes creadas. En el servidor el disco se vacía en cada reinicio: aquí no se pierden."""
+    __tablename__ = "imagenes"
+    nombre = db.Column(db.String(80), primary_key=True)
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"), nullable=False, index=True)
+    mime = db.Column(db.String(40), nullable=False)
+    datos = db.Column(db.LargeBinary, nullable=False)
+    creado = db.Column(db.Integer, default=0, nullable=False)
+
+
 def init_db(app):
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url()
     opciones = {"pool_pre_ping": True}

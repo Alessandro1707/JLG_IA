@@ -31,7 +31,7 @@ from docx import Document
 from docx.shared import Inches as DocxInches
 from dotenv import load_dotenv
 from flask import (Flask, Response, abort, jsonify, redirect, render_template, request,
-                   send_from_directory, session, stream_with_context, url_for)
+                   send_file, send_from_directory, session, stream_with_context, url_for)
 from fpdf import FPDF
 from google import genai
 from google.genai import types
@@ -68,7 +68,7 @@ from sqlalchemy.exc import IntegrityError
 
 from werkzeug.security import generate_password_hash
 
-from database import (Conversacion, Mensaje, Recuerdo, RegistroPendiente, Reporte, Uso, Usuario, ahora, db,
+from database import (Conversacion, Imagen, Mensaje, Recuerdo, RegistroPendiente, Reporte, Uso, Usuario, ahora, database_url, db,
                       importar_historial_antiguo, init_db)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -98,6 +98,7 @@ MB_INSTALACION = 450  # lo que ocupa el asistente ya instalado, para avisar en l
 LIMITE_DIARIO = int(os.getenv("LIMITE_DIARIO") or 40)  # mensajes por persona y día; la cuenta admin no tiene
 MAX_HISTORIAL = 30
 MAX_RECUERDOS = 100
+MAX_IMAGENES = 60  # por persona; al pasar de ahí se borran las más viejas
 MAX_ARCHIVO_MB = 50
 MAX_CHARS_ADJUNTO = 32000
 
@@ -532,6 +533,7 @@ def eliminar_cuenta():
             borrar_archivos_de(u)
             Uso.query.filter_by(usuario_id=u.id).delete()
             Reporte.query.filter_by(usuario_id=u.id).delete()
+            Imagen.query.filter_by(usuario_id=u.id).delete()
             db.session.delete(u)  # arrastra chats, mensajes y recuerdos
             db.session.commit()
             session.clear()
@@ -605,6 +607,12 @@ def index():
 @login_requerido
 def ver_imagen_generada(nombre):
     descargar = request.args.get("descargar") == "1"
+    img = Imagen.query.filter_by(nombre=nombre, usuario_id=session["uid"]).first()
+    if img:
+        r = send_file(io.BytesIO(img.datos), mimetype=img.mime, as_attachment=descargar,
+                      download_name=nombre.rsplit(".", 1)[0] + (".jpg" if img.mime == "image/jpeg" else "." + nombre.rsplit(".", 1)[-1]))
+        r.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return r
     return send_from_directory(GENERATED_DIR, nombre, as_attachment=descargar)
 
 
@@ -678,7 +686,11 @@ def renombrar_conversacion(cid):
 @app.delete("/api/conversaciones/<int:cid>")
 @login_requerido
 def borrar_conversacion(cid):
-    db.session.delete(conversacion_del_usuario(cid))
+    conv = conversacion_del_usuario(cid)
+    nombres = [n for m in conv.mensajes if m.rol != "user" for n in re.findall(r"/api/imagenes/([\w.-]+)", m.contenido)]
+    if nombres:
+        Imagen.query.filter(Imagen.usuario_id == session["uid"], Imagen.nombre.in_(nombres)).delete(synchronize_session=False)
+    db.session.delete(conv)
     db.session.commit()
     return jsonify({"ok": True})
 
@@ -801,6 +813,8 @@ def instrucciones_sistema(u, personalidad="default", cupido_tono="todos", cupido
         "(listas, tablas, bloques de código) y sé directo. "
         "No saludes ni repitas el nombre del usuario en cada respuesta: solo al inicio de una conversación. "
         "Responde a lo que pregunta sin añadir preguntas de cierre forzadas. "
+        "Las imágenes las dibuja el programa, no tú: nunca digas que estás generando una ni escribas enlaces a imágenes. "
+        "Si quiere una, dile que empiece con «crea una imagen de…». "
         f"Fecha actual: {ahora().strftime('%Y-%m-%d')}."
     )
     if extra_estilo:
@@ -2195,20 +2209,77 @@ def _guardar_imagen(datos, mime):
     return nombre
 
 
-def _describir_en_ingles(pedido):
-    """El servicio gratuito casi no entiende español: sin esto dibuja otra cosa."""
+def conservar_imagen(uid, nombre):
+    """En el servidor, la guarda en la base de datos: el disco se vacía al reiniciar. En una PC basta el disco."""
+    if database_url().startswith("sqlite"):
+        return
+    try:
+        with open(os.path.join(GENERATED_DIR, nombre), "rb") as f:
+            datos = f.read()
+        mime = {"png": "image/png", "webp": "image/webp"}.get(nombre.rsplit(".", 1)[-1], "image/jpeg")
+        if len(datos) > 500_000:  # la base gratuita es pequeña
+            from PIL import Image
+            b = io.BytesIO()
+            Image.open(io.BytesIO(datos)).convert("RGB").save(b, "JPEG", quality=90)
+            datos, mime = b.getvalue(), "image/jpeg"
+        db.session.add(Imagen(nombre=nombre, usuario_id=uid, mime=mime, datos=datos, creado=int(time.time())))
+        db.session.commit()
+        viejas = [n for (n,) in db.session.query(Imagen.nombre).filter_by(usuario_id=uid)
+                  .order_by(Imagen.creado.desc()).offset(MAX_IMAGENES)]
+        if viejas:
+            Imagen.query.filter(Imagen.nombre.in_(viejas)).delete(synchronize_session=False)
+            db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"⚠️ Imagen sin guardar en la base: {str(e)[:150]}", flush=True)
+
+
+def imagen_anterior(mensajes):
+    """Qué mostraba la imagen, si lo último que respondió la IA fue una; si no, None."""
+    ultimo = next((m.contenido for m in reversed(mensajes) if m.rol != "user"), "")
+    if not ultimo.startswith("🎨"):
+        return None
+    m = re.search(r"!\[([^\]]+)\]\(/api/imagenes/", ultimo) or re.search(r"«(.+?)»", ultimo, re.S)
+    return m.group(1).strip() if m else None
+
+
+FORMATOS_IMAGEN = {"cuadrada": (1024, 1024), "vertical": (768, 1344), "horizontal": (1344, 768)}
+
+
+def planear_imagen(texto, anterior=None, segura=True):
+    """Lo que hay que dibujar: {descripcion, prompt, formato}. None si no pide una imagen o no se pudo decidir.
+
+    Con «anterior» entiende cambios como «más realista» o «ahora de noche». «segura»: ya se sabe que pide una imagen.
+    """
+    previa = f"La última imagen que se le mostró era: «{anterior[:800]}».\n" if anterior else ""
     try:
         r = generar_simple(
-            "Convierte este pedido en un prompt en inglés para un generador de imágenes sencillo, que se pierde con textos largos. "
-            "Empieza por el sujeto principal, en primer plano y bien visible, y luego lo demás que pide, en frases cortas "
-            "separadas por comas. No añadas elementos nuevos: solo un estilo al final. Máximo 25 palabras. "
-            f"Responde únicamente el prompt.\n\nPedido: {pedido[:800]}",
-            types.GenerateContentConfig(temperature=0.4, http_options=types.HttpOptions(timeout=12000)),
+            previa + f"La persona escribe ahora: «{texto[:1500]}»\n\n"
+            + ("" if segura else "Decide si con eso pide otra imagen o un cambio en la anterior («más realista», «ahora de noche», «sin "
+               "el sombrero», «otra»). Si pregunta, comenta, agradece o habla de otra cosa, es_imagen es false.\n")
+            + ("Si se refiere a la imagen anterior, conserva todo lo que mostraba y aplica el cambio; si pide algo distinto, olvídala.\n" if previa else "")
+            + 'Responde JSON: {"es_imagen": true/false, "descripcion": "...", "prompt": "...", "corto": "...", "formato": "cuadrada|vertical|horizontal"}\n'
+            "- descripcion: la imagen completa que quiere, en español, en una frase, con todo lo que pidió y nada más; describe el resultado, sin «ahora» ni «más».\n"
+            "- prompt: lo mismo en inglés para un generador de imágenes, entre 25 y 70 palabras, en frases cortas y concretas. Empieza por el "
+            "estilo (foto realista si no dice otro) y el sujeto. Incluye CADA detalle pedido: cantidades, colores, ropa, acciones, lugar, "
+            "hora y texto literal entre comillas. Explica la posición de las cosas de forma física e inequívoca: «en la cabeza» es "
+            "'resting on top of its head', y di qué hacen las manos si puede confundirse. No uses negaciones: describe lo que sí se ve. "
+            "No añadas objetos ni personajes. Termina con la luz y el encuadre que dejen ver todo lo pedido.\n"
+            "- corto: el prompt en inglés para un generador que se pierde con textos largos: máximo 20 palabras, primero el sujeto y lo más raro del pedido.\n"
+            "- formato: vertical para fondo de celular o historias, horizontal para portada, banner o fondo de PC; si no, cuadrada.",
+            types.GenerateContentConfig(response_mime_type="application/json", temperature=0.2,
+                                        http_options=types.HttpOptions(timeout=12000)),
             primero=MODELO_MEMORIA)
-        return (r.text or "").strip().strip('"')[:900] or pedido
+        d = json.loads(r.text or "{}")
+        if not (segura or d.get("es_imagen") is True) or not str(d.get("prompt") or "").strip():
+            return None
+        return {"descripcion": re.sub(r"[\[\]\n]+", " ", str(d.get("descripcion") or texto)).strip()[:500],
+                "prompt": str(d["prompt"]).strip()[:900],
+                "corto": str(d.get("corto") or d["prompt"]).strip()[:400],
+                "formato": d.get("formato") if d.get("formato") in FORMATOS_IMAGEN else "cuadrada"}
     except Exception as e:
-        print(f"⚠️ Prompt de imagen sin traducir: {str(e)[:120]}", flush=True)
-        return pedido
+        print(f"⚠️ Imagen sin planear: {str(e)[:120]}", flush=True)
+        return None
 
 
 def _imagen_gemini(modelo, prompt):
@@ -2222,10 +2293,36 @@ def _imagen_gemini(modelo, prompt):
     return None
 
 
-def _imagen_pollinations(prompt):
+def _imagen_cloudflare(prompt, formato):
+    """FLUX.2 en Cloudflare: gratis hasta su tope diario, y sigue las indicaciones mucho mejor que el servicio sin cuenta."""
+    cuenta, clave = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(), os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", cuenta) or not clave or _img_sin_cuota.get("cloudflare", 0) > time.time():
+        return None
+    ancho, alto = FORMATOS_IMAGEN[formato]
+    limite = secrets.token_hex(16)
+    cuerpo = "".join(f'--{limite}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
+                     for k, v in (("prompt", prompt), ("width", ancho), ("height", alto))) + f"--{limite}--\r\n"
+    pedido = Request(f"https://api.cloudflare.com/client/v4/accounts/{cuenta}/ai/run/@cf/black-forest-labs/flux-2-klein-4b",
+                     data=cuerpo.encode("utf-8"), method="POST",
+                     headers={"Authorization": f"Bearer {clave}", "Content-Type": f"multipart/form-data; boundary={limite}"})
+    try:
+        with urlopen(pedido, timeout=60) as resp:
+            datos = base64.b64decode((json.loads(resp.read()).get("result") or {}).get("image") or "")
+    except HTTPError as e:
+        print(f"⚠️ Imagen con Cloudflare: {e.code} {e.read()[:200]}", flush=True)
+        if e.code == 429:  # se acabó lo gratis de hoy
+            _img_sin_cuota["cloudflare"] = time.time() + 1800
+        return None
+    if len(datos) < 2000:
+        return None
+    return _guardar_imagen(datos, "image/png" if datos.startswith(b"\x89PNG") else "image/webp" if datos[8:12] == b"WEBP" else "image/jpeg")
+
+
+def _imagen_pollinations(prompt, formato="cuadrada"):
+    ancho, alto = FORMATOS_IMAGEN[formato]
     clave = os.getenv("POLLINATIONS_API_KEY", "").strip()
     base = "https://gen.pollinations.ai/image/" if clave else "https://image.pollinations.ai/prompt/"
-    url = (f"{base}{quote(prompt, safe='')}?width=1024&height=1024&nologo=true&model=flux"
+    url = (f"{base}{quote(prompt, safe='')}?width={ancho}&height={alto}&nologo=true&model=flux"
            f"&seed={secrets.randbelow(10**9)}")
     cabeceras = {"User-Agent": "Mozilla/5.0"}
     if clave:
@@ -2251,12 +2348,18 @@ def _imagen_pollinations(prompt):
         _img_turno.release()
 
 
-def generar_imagen_ia(prompt):
+def generar_imagen_ia(plan):
+    try:
+        nombre = _imagen_cloudflare(plan["prompt"], plan["formato"])
+        if nombre:
+            return nombre, None
+    except Exception as e:
+        print(f"⚠️ Imagen con Cloudflare: {str(e)[:200]}", flush=True)
     for m in dict.fromkeys([MODELO_IMAGEN, "gemini-3.1-flash-lite-image", "gemini-2.5-flash-image"]):
         if not m or _img_sin_cuota.get(m, 0) > time.time():
             continue
         try:
-            nombre = _imagen_gemini(m, prompt)
+            nombre = _imagen_gemini(m, f"{plan['descripcion']} ({plan['formato']})")
             if nombre:
                 return nombre, None
         except Exception as e:
@@ -2264,7 +2367,7 @@ def generar_imagen_ia(prompt):
             if "429" in str(e):  # «limit: 0» = la clave gratuita no incluye imágenes
                 _img_sin_cuota[m] = time.time() + (6 * 3600 if "limit: 0" in str(e) else 600)
     try:
-        nombre = _imagen_pollinations(_describir_en_ingles(prompt))
+        nombre = _imagen_pollinations(plan["corto"], plan["formato"])
         if nombre:
             return nombre, None
     except Exception as e:
@@ -2687,9 +2790,17 @@ def stream_openai_compatible(base_url, api_key, modelo, system_prompt, contenido
         raise RuntimeError(f"HTTP {e.code}: {detalle}")
 
 
+def _sin_imagen(m):
+    """La IA imitaba los mensajes con imágenes e inventaba enlaces a archivos que no existen."""
+    if m.rol == "user" or "/api/imagenes/" not in m.contenido:
+        return m.contenido
+    que = imagen_anterior([m]) or "lo que pidió"
+    return f"(Aquí el programa dibujó y mostró una imagen de: {que})"
+
+
 def historial_gemini(conv):
     previos = conv.mensajes[-MAX_HISTORIAL:]
-    return [types.Content(role=m.rol, parts=[types.Part.from_text(text=m.contenido)])
+    return [types.Content(role=m.rol, parts=[types.Part.from_text(text=_sin_imagen(m))])
             for m in previos if m.contenido]
 
 
@@ -2865,6 +2976,7 @@ def chat():
         f"{'Usuario' if m.rol == 'user' else 'Asistente'}: {m.contenido[:300]}" for m in conv.mensajes[-4:])
     # Solo lo que dijo la persona: las respuestas pueden traer texto de internet, que no debe dar órdenes a la PC
     dichos = [m.contenido for m in conv.mensajes if m.rol == "user" and m.contenido][-3:]
+    antes_imagen = imagen_anterior(conv.mensajes)
     partes = []
     nombre_adjunto = None
     requiere_vision_binaria = False
@@ -2919,6 +3031,13 @@ def chat():
     tipo_archivo, tema_archivo = (None, None) if (es_offline or es_agente or respuesta_app or respuesta_rec or archivo or a_medias
                                                   or (por_voz and control_local and control_pc.gestor)) else detectar_solicitud_archivo(texto)
     prompt_imagen = None if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or archivo or a_medias) else detectar_solicitud_imagen(texto)
+    plan_imagen = None
+    # «Más realista», «ahora de noche»: justo después de una imagen, puede ser un cambio en ella
+    if (antes_imagen and texto and len(texto) <= 400 and not prompt_imagen and not (
+            es_offline or es_agente or por_voz or respuesta_app or respuesta_rec or tipo_archivo or archivo or a_medias)
+            and not re.match(r"(gracias|ok|okey|jaja|genial|perfecto|listo|hola)\b[^,]*$", sin_tildes(texto.lower()))):
+        plan_imagen = planear_imagen(texto, antes_imagen, segura=False)
+        prompt_imagen = plan_imagen and plan_imagen["descripcion"]
     urls_leer = [] if (es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen) else extraer_urls_mensaje(texto)
 
     puede_controlar = control_local and texto and not (
@@ -3072,12 +3191,15 @@ def chat():
             aviso_img = f"🎨 *Generando imagen: «{prompt_imagen}»... Puede tardar hasta un par de minutos.*\n\n"
             trozos.append(aviso_img)
             yield aviso_img
-            nombre_img, err_img = generar_imagen_ia(prompt_imagen)
+            plan = plan_imagen or planear_imagen(texto, antes_imagen) or {
+                "descripcion": prompt_imagen, "prompt": prompt_imagen, "corto": prompt_imagen, "formato": "cuadrada"}
+            nombre_img, err_img = generar_imagen_ia(plan)
             if nombre_img:
+                conservar_imagen(uid, nombre_img)
                 if por_voz and control_local:  # el asistente de voz no tiene dónde mostrarla
                     os.startfile(os.path.join(GENERATED_DIR, nombre_img))
                     yield "Listo, te abrí la imagen en la pantalla.\n\n"
-                titulo_img = re.sub(r"[\[\]\n]+", " ", prompt_imagen)[:200]
+                titulo_img = re.sub(r"[\[\]\n]+", " ", plan["descripcion"])[:500]
                 bloque_img = (
                     f"![{titulo_img}](/api/imagenes/{nombre_img})\n\n"
                     f"[⬇️ Descargar imagen](/api/imagenes/{nombre_img}?descargar=1)"

@@ -13,6 +13,10 @@ services:
         value: "3.13.4"
       - key: GEMINI_API_KEY
         sync: false   # te lo pide Render al crear el servicio
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false   # opcional: imágenes mejores y gratis (Workers AI)
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false   # token con permiso «Workers AI» solamente
       - key: DATABASE_URL
         sync: false   # la "Session pooler" de Supabase
       - key: SECRET_KEY

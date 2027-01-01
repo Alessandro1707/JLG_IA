@@ -1002,6 +1002,20 @@ const renderMD = (t) => {
   catch { const d = document.createElement('div'); d.textContent = t || ''; return d.innerHTML; }
 };
 
+// Una imagen que ya no existe: se dice, en vez de dejar un icono roto y una descarga que falla
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (img.tagName !== 'IMG' || !img.closest('.md')) return;
+  const ruta = img.getAttribute('src') || '';
+  if (!ruta.startsWith('/api/imagenes/')) return;
+  img.closest('.md').querySelectorAll('a[href^="/api/imagenes/"]').forEach(a => {
+    if (a.getAttribute('href').split('?')[0] === ruta) a.remove();
+  });
+  const aviso = document.createElement('em');
+  aviso.textContent = '🖼️ Esta imagen ya no está disponible. Pídela otra vez y te la vuelvo a crear.';
+  img.replaceWith(aviso);
+}, true);
+
 const h = new Date().getHours();
 $('#saludo').textContent = h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
 
