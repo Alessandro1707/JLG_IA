@@ -434,7 +434,7 @@ def logout():
 # ---------------------------------------------------------------- descarga del asistente para Windows
 # Lista cerrada: nada que no esté aquí (claves, chats, contactos) puede acabar en la descarga
 ARCHIVOS_ASISTENTE = (
-    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "actualizar.py", "autonomo.py", "esfera.py", "version.json", "configurar.py", "control_pc.py",
+    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "actualizar.py", "autonomo.py", "rutinas.py", "esfera.py", "version.json", "configurar.py", "control_pc.py",
     "database.py", "preparar.bat", "preparar_voz.bat", "activar_inicio.bat", "quitar_inicio.bat", "tarea_inicio.ps1",
     "requirements.txt", "requirements_asistente.txt")
 CARPETAS_ASISTENTE = {"templates": (".html",), "static": (".css", ".js", ".png", ".ico")}
@@ -3019,7 +3019,7 @@ def chat():
     control_local = en_esta_pc(u)
     es_movil = request.form.get("movil") == "1" and not control_local
     # A media orden (dictando un mensaje o esperando el «sí»), lo que diga es la respuesta y no otra petición
-    a_medias = control_local and (control_pc.en_dialogo(u.id) or control_pc.hay_pendiente(u.id))
+    a_medias = control_local and (control_pc.en_dialogo(u.id) or control_pc.hay_pendiente(u.id) or control_pc.sobre_rutinas(texto))
     respuesta_app, url_abrir = (None, None) if es_agente or a_medias else intentar_abrir_app(u, texto)
     if es_movil and not (es_agente or respuesta_app or archivo) and texto:
         respuesta_app, url_abrir = accion_movil(texto)

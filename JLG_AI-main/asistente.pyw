@@ -547,9 +547,12 @@ class Cerebro:
         # «novecientos treinta y tres» lo convierte mejor Gemini
         dudoso = dudoso or (dictando and re.search(r"\w+cientos|\bciento\b|\bmil\b", local) is not None)
         # Si encaja entera con una orden conocida, basta menos claridad (lo delicado pregunta igualmente)
-        if min(confianza) >= 0.5 and not dudoso and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
+        dicta_rutina = self.pc.espera_rutina(self.uid) and not self.pc.es_no(local)
+        if dicta_rutina:
+            pass  # nombres de programas: los entiende mucho mejor Gemini
+        elif min(confianza) >= 0.5 and not dudoso and (despedida(local) or self.pc.interpretar(self.uid, numerado)):
             return numerado
-        if min(confianza) >= 0.85 and not dudoso:  # se oyó con claridad: no hace falta subir el audio
+        if min(confianza) >= 0.85 and not dudoso and not dicta_rutina:  # se oyó con claridad: no hace falta subir el audio
             return numerado
         if seguida and not espera_si and sum(confianza) / len(confianza) < 0.6:
             return ""  # sin «Oye JLG» delante, un murmullo no se manda a Google
@@ -703,7 +706,7 @@ class Asistente:
         if re.search(r"(\?|dime cu[aá]l[^.\n]*[.»]*)\s*$", para_leer(texto), re.I):
             self.seguidas += 1
             time.sleep(0.25)
-            if pc.espera_numero(uid):
+            if pc.espera_numero(uid) or pc.espera_rutina(uid):
                 self.oido.escuchar(12, 25)  # al dictar un número se hacen pausas
             else:
                 self.oido.escuchar(8 if pc.en_dialogo(uid) else 6, 10)
@@ -717,6 +720,8 @@ class Asistente:
         if len(normal(texto)) < 2:
             if self.cerebro.pc.hay_pendiente(self.cerebro.uid):
                 self.decir("No te oí bien. ¿Lo hago?")
+            elif self.cerebro.pc.espera_rutina(self.cerebro.uid):
+                self.decir("No te oí bien. ¿Me lo repites?")
             else:
                 self.poner("espera")
             return
@@ -809,6 +814,7 @@ class Asistente:
             cerebro.pc.gestor = autonomo.Gestor(
                 cerebro.s, lambda texto, tarea: self.cola.put(("encargo", (texto, tarea))), cerebro.recordar)
             cerebro.pc.actualizador = self.pedir_actualizacion
+            cerebro.pc.rutinas.avisar = cerebro.recordar
             self.cerebro = cerebro
             if self.cerebro.uid is None:
                 self.voz.decir("Todavía no hay ninguna cuenta en esta computadora. Crea la tuya abriendo iniciar punto bat.")

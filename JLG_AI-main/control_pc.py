@@ -817,6 +817,16 @@ def en_dialogo(uid):
     return bool(_dialogo(uid))
 
 
+def espera_rutina(uid):
+    d = _dialogo(uid)
+    return bool(d and d["falta"] in ("nombre_rutina", "pasos_rutina"))
+
+
+def sobre_rutinas(texto):
+    """True si habla de una rutina: app.py no debe tomarlo por «abre…», un recordatorio o un documento."""
+    return bool(rutinas.reconocer(_sin_saludo(texto)))
+
+
 def espera_numero(uid):
     d = _dialogo(uid)
     return bool(d and d["falta"] == "numero")
@@ -931,6 +941,7 @@ def borrador_correo(uid, a):
 CONFIRMABLES = {
     "borrar": preparar_borrar, "mover": preparar_mover, "renombrar": preparar_renombrar, "cerrar": preparar_cerrar,
     "apagar": preparar_apagar, "dato": responder_dialogo, "guardar_contacto": preparar_contacto, "mensaje": preparar_mensaje,
+    "rutina_guardar": lambda uid, a: rutinas.preparar_guardar(uid, a), "rutina_borrar": lambda uid, a: rutinas.preparar_borrar(uid, a),
 }
 
 
@@ -949,6 +960,9 @@ ACCIONES = {
     "brillo": lambda uid, a: brillo(a.get("nivel"), a.get("cambio")),
     "captura": lambda uid, a: captura(),
     "sugerencia": usar_sugerencia,
+    "rutina_pregunta": lambda uid, a: rutinas.preguntar(uid, a),
+    "rutina_listar": lambda uid, a: rutinas.listar(uid, a),
+    "rutina_explicar": lambda uid, a: rutinas.explicar(uid, a),
     "actualizar": lambda uid, a: actualizador() if actualizador else "Las actualizaciones se piden desde el asistente de voz.",
     # La responde el chat con la imagen delante (app.py); aquí solo se llega sin el asistente de voz
     "pantalla": lambda uid, a: "👀 Mirar la pantalla solo lo hago desde el asistente de voz.",
@@ -1118,19 +1132,29 @@ def _orden_doble(texto):
     return [abrir, segunda] if segunda else []
 
 
+def _sin_saludo(texto):
+    return re.sub(r"^(oye|hey|hola|ok)?\s*(jlg|jota ele ge)?\s*(ia)?\s*(por favor\s+)?", "", _norm(texto)).strip()
+
+
 def interpretar(uid, texto, pedir_json=None, previos=()):
     """Devuelve la lista de acciones que pide el texto (vacía si es una conversación normal)."""
-    t = re.sub(r"^(oye|hey|hola|ok)?\s*(jlg|jota ele ge)?\s*(ia)?\s*(por favor\s+)?", "", _norm(texto)).strip()
+    t = _sin_saludo(texto)
     if hay_pendiente(uid):
         if _SI.fullmatch(t):
             return [{"accion": "confirmar"}]
         if _NO.fullmatch(t):
             return [{"accion": "cancelar"}]
+    if espera_rutina(uid) and t:
+        return [{"accion": "cancelar"}] if _NO.fullmatch(t) else rutinas.responder(_dialogo(uid), texto.strip(), pedir_json)
     if texto.strip() and _dialogo(uid):  # con el texto entero: «Hola» también puede ser el mensaje
         return [{"accion": "cancelar"}] if _NO.fullmatch(_norm(texto)) and t != "espera" else [{"accion": "dato", "dato": texto.strip()}]
     t = re.sub(r"\s+por favor$", "", t)
     if gestor and gestor.activa(uid) and (_orden_simple(t) or {}).get("accion") == "estado_tarea":
         return [{"accion": "estado_tarea"}]
+    if t and len(t) <= 1500:
+        de_rutina = rutinas.acciones(t, texto.strip(), pedir_json)
+        if de_rutina:
+            return de_rutina
     if not t or len(t) > 1500 or not _PISTAS.search(t):
         return []
     m = re.fullmatch(r"(?:abre|abrir|abreme)?\s*(?:el|la)?\s*(?:numero\s+)?(\w+)", t)
@@ -1138,9 +1162,9 @@ def interpretar(uid, texto, pedir_json=None, previos=()):
         return [{"accion": "abrir_numero", "numero": _NUMEROS[m.group(1)]}]
     m = re.fullmatch(r"(?:abre|abrir|abreme|inicia|lanza|ejecuta)\s+(?:el\s+|la\s+)?(?:programa\s+|app\s+|juego\s+)?(.{2,40})", t)
     if uid in _sugerencias:
-        m = re.fullmatch(r"(escribe|pon|copia)(?:lo|la|melo)?(?:\s+(?:eso|esa respuesta|ese mensaje|la respuesta|el mensaje|ahi|aqui|por mi|en el chat))*", t)
-        if m:
-            return [{"accion": "sugerencia", "como": "copiar" if m.group(1) == "copia" else "escribir"}]
+        usa = re.fullmatch(r"(escribe|pon|copia)(?:lo|la|melo)?(?:\s+(?:eso|esa respuesta|ese mensaje|la respuesta|el mensaje|ahi|aqui|por mi|en el chat))*", t)
+        if usa:
+            return [{"accion": "sugerencia", "como": "copiar" if usa.group(1) == "copia" else "escribir"}]
     simple = _quiere_ver(t) or _orden_simple(t)
     if simple:
         return [simple]
@@ -1160,7 +1184,7 @@ def interpretar(uid, texto, pedir_json=None, previos=()):
     if datos is None and re.match(r"(abr|pon|sub|baj|minimi|maximi|escrib|muestra|trae|cierra|borra|apaga|manda|envia)", t):
         return [{"accion": "sin_respuesta"}]
     acciones = datos.get("acciones") if isinstance(datos, dict) else None
-    return [a for a in acciones or [] if isinstance(a, dict) and a.get("accion") != "dato"
+    return [a for a in acciones or [] if isinstance(a, dict) and a.get("accion") != "dato" and not str(a.get("accion")).startswith("rutina_")
             and (a.get("accion") in ACCIONES or a.get("accion") in CONFIRMABLES)][:5]
 
 
@@ -1172,7 +1196,11 @@ def ejecutar(uid, acciones):
     respuestas, tareas = [], []
     for a in acciones:
         try:
-            if a["accion"] in CONFIRMABLES:
+            if a["accion"] == "rutina_usar":
+                texto, suyas = rutinas.usar(uid, a)
+                respuestas.append(texto)
+                tareas += suyas
+            elif a["accion"] in CONFIRMABLES:
                 r = CONFIRMABLES[a["accion"]](uid, a)
                 tareas.append(r) if isinstance(r, tuple) else respuestas.append(r)
             else:
@@ -1184,3 +1212,6 @@ def ejecutar(uid, acciones):
         _pendientes[uid] = (time.time() + SEGUNDOS_PARA_CONFIRMAR, tareas)
         respuestas.append("❓ Voy a " + "; y también a ".join(d for d, _ in tareas) + ". ¿Lo hago?")
     return "\n\n".join(dict.fromkeys(respuestas))
+
+
+import rutinas  # noqa: E402  al final: usa lo definido arriba

@@ -81,6 +81,11 @@ Ver la pantalla: «qué dice este error», «explícame esto», «resúmeme esta
 «toda la pantalla») solo cuando se lo pides, con una consulta a Gemini y sin guardar la imagen; las que parecen de banco o contraseñas
 no las envía. Si propone un mensaje, «escríbelo» o «cópialo».
 
+Rutinas: «crea la rutina modo estudio» y dicta los pasos («cierra Discord, abre Word, pon música tranquila y avísame en 50 minutos»).
+Se guardan con un «sí» en `rutinas_asistente.json` y se usan diciendo «modo estudio», sin gastar consultas. También «qué rutinas tengo»,
+«qué hace modo estudio» y «borra la rutina modo estudio». Cerrar programas y apagar piden un «sí» cada vez; mandar mensajes o tocar
+archivos no se puede meter en una rutina.
+
 Encargos de varios pasos: «prepárame un resumen de Machu Picchu en Word», «resume mis apuntes de historia y recuérdame
 repasarlos». Trabaja en segundo plano y avisa al terminar; «cómo vas» y «cancela la tarea» funcionan mientras tanto. Lo que crea
 va a Documentos, carpeta JLG IA. Tope de 12 pasos (`PASOS_AUTONOMO`). Tras leer un archivo tuyo, ese encargo ya no usa internet.
