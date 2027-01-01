@@ -478,6 +478,61 @@ def brillo(nivel=None, cambio=None):
     return f"🔆 Brillo al {salida} %." if codigo == 0 else "⚠️ Esta pantalla no deja cambiar el brillo."
 
 
+# Ventanas que no se mandan a ningún sitio, aunque se pida mirarlas
+_DELICADAS = re.compile(r"\b(contrasenas?|passwords?|bitwarden|1password|keepass\w*|lastpass|dashlane|banca|bancos?|banco|bcp|bbva|interbank|"
+                        r"scotiabank|yape|plin|paypal|tarjetas?|cvv|api ?keys?|claves? (?:de )?api|api env|env|authenticator)\b")
+
+
+def mirar(toda=False):
+    """(imagen JPEG, título) de la ventana actual o de toda la pantalla; (None, motivo) si no se debe o no se puede.
+
+    La imagen no se guarda en el disco: solo sirve para responder a esa pregunta.
+    """
+    import io
+    from PIL import ImageGrab
+    abiertas = [v for v in ventanas() if not user32.IsIconic(v[0])]
+    for _, t in (abiertas if toda else abiertas[:1]):
+        if _DELICADAS.search(_norm(t)):
+            return None, ("🔒 Veo una ventana que parece de banco, claves o contraseñas, así que no la envío a Google. "
+                          "Ciérrala o pon delante la que quieres que mire.")
+    if not toda and not abiertas:
+        return None, "👀 No hay ninguna ventana abierta que mirar."
+    zona, titulo = None, "toda la pantalla"
+    if not toda:
+        h, titulo = abiertas[0]
+        r = wintypes.RECT()
+        if dwmapi.DwmGetWindowAttribute(h, 9, ctypes.byref(r), ctypes.sizeof(r)) or r.right - r.left < 40 or r.bottom - r.top < 40:
+            return None, "⚠️ No pude ver esa ventana."
+        zona = (r.left, r.top, r.right, r.bottom)
+    im = ImageGrab.grab(zona, all_screens=True).convert("RGB")
+    im.thumbnail((1600, 1600))
+    b = io.BytesIO()
+    im.save(b, "JPEG", quality=85)
+    return b.getvalue(), titulo
+
+
+_sugerencias = {}  # uid -> último texto propuesto para usar («escríbelo», «cópialo»)
+
+
+def sugerir(uid, respuesta):
+    """Recuerda el texto que se propuso entre comillas de cita, listo para escribir o copiar."""
+    citas = re.findall(r"^>\s?(.+)$", respuesta, re.M)
+    if citas:
+        _sugerencias[uid] = "\n".join(c.strip() for c in citas)[:1500]
+
+
+def usar_sugerencia(uid, a):
+    texto = _sugerencias.get(uid)
+    if not texto:
+        return "⚠️ No tengo ningún texto preparado. Pídeme primero que te proponga uno."
+    if a.get("como") == "escribir":
+        return escribir(texto)
+    r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+                       input=texto.encode("utf-8"), timeout=10, creationflags=SIN_VENTANA)
+    return "📋 Copiado. Pégalo donde quieras con Control V." if r.returncode == 0 else "⚠️ No pude copiarlo."
+
+
 def captura():
     from PIL import ImageGrab
     carpeta = os.path.join(carpetas_usuario().get("imagenes") or os.path.expanduser("~"), "Capturas JLG IA")
@@ -892,6 +947,9 @@ ACCIONES = {
     "volumen": lambda uid, a: volumen(a.get("nivel"), a.get("cambio")),
     "brillo": lambda uid, a: brillo(a.get("nivel"), a.get("cambio")),
     "captura": lambda uid, a: captura(),
+    "sugerencia": usar_sugerencia,
+    # La responde el chat con la imagen delante (app.py); aquí solo se llega sin el asistente de voz
+    "pantalla": lambda uid, a: "👀 Mirar la pantalla solo lo hago desde el asistente de voz.",
     "web": lambda uid, a: abrir_web(str(a.get("sitio") or ""), a.get("busqueda"), bool(a.get("reproducir"))),
     "sin_respuesta": lambda uid, a: "⚠️ Gemini no respondió a tiempo y no hice nada. Repítemelo en un momento.",
     "no_permitido": lambda uid, a: NO_PERMITIDO,
@@ -915,7 +973,8 @@ Acciones (usa solo estas, en el orden en que las pide):
 - {"accion":"volumen","nivel":30} o {"accion":"volumen","cambio":-10}
 - {"accion":"brillo","nivel":50} o {"accion":"brillo","cambio":20}
 - {"accion":"web","sitio":"youtube","busqueda":"...","reproducir":false}  abrir una página o buscar en ella. sitio: youtube, google, imagenes, maps, spotify, tiktok, facebook, instagram, wikipedia, github, netflix, twitch, gmail, drive, chatgpt, gemini, canva o el nombre que diga. Úsala si nombra una web, el navegador o una pestaña, o si pide una canción, música o un vídeo (youtube si no dice otro sitio; reproducir true si quiere oírlo o verlo ya). busqueda: solo lo que hay que buscar, corrigiendo nombres mal oídos si es evidente
-- {"accion":"captura"}  captura de pantalla
+- {"accion":"captura"}  guardar una captura de pantalla
+- {"accion":"pantalla","toda":false}  mirar lo que tiene abierto para responder sobre ello: leer un error, explicar, resumir, traducir o contestar un chat que está viendo. toda true solo si dice toda la pantalla
 - {"accion":"borrar","nombre":"...","numero":null,"es_carpeta":false}  borrar un archivo o carpeta suyos. numero si elige de la última lista
 - {"accion":"mover","nombre":"...","numero":null,"es_carpeta":false,"destino":"documentos"}
 - {"accion":"renombrar","nombre":"...","numero":null,"es_carpeta":false,"nuevo":"..."}
@@ -936,7 +995,7 @@ Si es una pregunta que solo quiere saber algo (noticias, resultados, datos) sin 
 Responde JSON: {"acciones":[...]}"""
 
 _PISTAS = re.compile(
-    r"\b(youtube|yutub|google|spotify|netflix|tiktok|navegador|internet|pestan\w+|pagina|web|cancion\w*|musica|videos?|"
+    r"\b(pantalla|mira\w*|lee\w*|esto|este|esta|error|traduc\w+|explica\w*|respond\w+|contest\w+|copia\w*|youtube|yutub|google|spotify|netflix|tiktok|navegador|internet|pestan\w+|pagina|web|cancion\w*|musica|videos?|"
     r"reproduc\w+|escuchar|abr\w+|abre\w*|inicia\w*|lanza\w*|ejecuta\w*|busca\w*|encuentra\w*|encontra\w*|donde (esta|deje|guarde)|escrib\w+|teclea\w*|"
     r"pon\w*|sub\w+|baj\w+|aument\w+|reduc\w+|minimiz\w+|maximiz\w+|ventanas?|escritorio|brillo|volumen|captur\w+|pantallazo|"
     r"muestra\w*|trae\w*|cambia\w*|pasa\w*|cierr\w+|cerrar|borr\w+|elimin\w+|muev\w+|mover|renombr\w+|envia\w*|manda\w*|"
@@ -948,6 +1007,23 @@ _NUMEROS = {"uno": 1, "primero": 1, "1": 1, "dos": 2, "segundo": 2, "2": 2, "tre
 
 _CIFRAS = {"cero": 0, "minimo": 0, "diez": 10, "veinte": 20, "treinta": 30, "cuarenta": 40, "mitad": 50, "cincuenta": 50,
            "sesenta": 60, "setenta": 70, "ochenta": 80, "noventa": 90, "cien": 100, "maximo": 100}
+
+
+_VER = re.compile(
+    r"(?:(?:mira|ve|revisa|lee|leeme|analiza|observa|fijate en)\s+(?:en\s+)?(?:toda\s+)?(?:mi|la|esta|este|esto|lo que)\b.*"
+    r"|(?:explica|explicame|resume|resumeme|traduce|traduceme|corrige|corrigeme|resuelve|resuelveme)\s+(?:esto\b.*|(?:este|esta|estos|estas|ese|esa)\s+\w+.*|lo que (?:veo|hay|sale|aparece|dice).*)"
+    r"|.*\b(?:en|de)\s+(?:toda\s+)?(?:mi|la|esta)\s+(?:pantalla|ventana)\b.*"
+    r"|(?:que|cual)\s+(?:dice|es|significa|pone|hay|ves|pasa con)\s+(?:este|esta|esto|aqui|ese|esa)\b.*"
+    r"|(?:por que|porque)\s+(?:me\s+)?(?:sale|aparece|da)\s+(?:este|esta|esto)\b.*"
+    r"|(?:como\s+)?(?:ayudame|arreglo|soluciono|resuelvo|lleno)\s+(?:con\s+|a\s+\w+\s+)?(?:este|esta|esto)\b.*"
+    r"|(?:que\s+(?:le\s+)?(?:respondo|contesto|digo|pongo)|(?:responde|respondele|contesta|contestale)(?:\s+(?:a|al))?\s+(?:este|esta|esto|ese)\b.*|ayudame a (?:responder|contestar))(?:\s+(?:a|aqui|en)\b.*)?)")
+
+
+def _quiere_ver(t):
+    # Lo que ya es otra orden («lee esta página https…», «mira mi calendario») no necesita la pantalla
+    if not _VER.fullmatch(t) or re.search(r"\bhttps?\b|\b(captura|foto|archivo|documento|carpeta|correo|calendario|minimiza|maximiza|cierra|brillo|volumen|sube|baja|apaga|divide)\b", t):
+        return None
+    return {"accion": "pantalla", "toda": bool(re.search(r"\btoda (?:mi|la) pantalla\b", t))}
 
 
 def _orden_simple(t):
@@ -1057,7 +1133,11 @@ def interpretar(uid, texto, pedir_json=None, previos=()):
     if m and _ultimos.get(uid) and m.group(1) in _NUMEROS:
         return [{"accion": "abrir_numero", "numero": _NUMEROS[m.group(1)]}]
     m = re.fullmatch(r"(?:abre|abrir|abreme|inicia|lanza|ejecuta)\s+(?:el\s+|la\s+)?(?:programa\s+|app\s+|juego\s+)?(.{2,40})", t)
-    simple = _orden_simple(t)
+    if uid in _sugerencias:
+        m = re.fullmatch(r"(escribe|pon|copia)(?:lo|la|melo)?(?:\s+(?:eso|esa respuesta|ese mensaje|la respuesta|el mensaje|ahi|aqui|por mi|en el chat))*", t)
+        if m:
+            return [{"accion": "sugerencia", "como": "copiar" if m.group(1) == "copia" else "escribir"}]
+    simple = _quiere_ver(t) or _orden_simple(t)
     if simple:
         return [simple]
     if m and buscar_programa(m.group(1), 0.9):

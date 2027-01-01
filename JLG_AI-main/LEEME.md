@@ -69,6 +69,10 @@ queda atento, sin navegador ni ventana: solo una esfera en la esquina.
 «minimiza todo», «brillo al 40», «volumen al 20», «haz una captura», «recuérdame en 10 minutos…»,
 «abre el bloc de notas y escribe comprar pan». Al escribir nunca pulsa enviar.
 
+Ver la pantalla: «qué dice este error», «explícame esto», «resúmeme esta página», «qué le respondo». Mira la ventana de delante (o
+«toda la pantalla») solo cuando se lo pides, con una consulta a Gemini y sin guardar la imagen; las que parecen de banco o contraseñas
+no las envía. Si propone un mensaje, «escríbelo» o «cópialo».
+
 Encargos de varios pasos: «prepárame un resumen de Machu Picchu en Word», «resume mis apuntes de historia y recuérdame
 repasarlos». Trabaja en segundo plano y avisa al terminar; «cómo vas» y «cancela la tarea» funcionan mientras tanto. Lo que crea
 va a Documentos, carpeta JLG IA. Tope de 12 pasos (`PASOS_AUTONOMO`). Tras leer un archivo tuyo, ese encargo ya no usa internet.

@@ -578,9 +578,6 @@ def despedida(texto):
 
 # ---------------------------------------------------------------- programa
 class Asistente:
-    COLORES = {"espera": "#2a7f6c", "escuchando": "#c8ff4d", "te_escucho": "#c8ff4d", "pensando": "#f5b942",
-               "hablando": "#36e0b4", "silenciado": "#5b5b66", "iniciando": "#3b3b46"}
-
     def __init__(self):
         self.estado, self.silenciado, self.ultimo = "iniciando", False, ""
         self.cola = queue.Queue()
@@ -771,9 +768,12 @@ class Asistente:
                         try:
                             self.oido.bloque(sonido.get(timeout=5))
                         except queue.Empty:
-                            raise RuntimeError("dejó de llegar sonido")
+                            raise TimeoutError("dejó de llegar sonido")
             except Exception as e:
                 print(f"Micrófono: {str(e)[:120]}")
+                if isinstance(e, TimeoutError):  # pasa al suspender la laptop: se reconecta sin decir nada
+                    time.sleep(1)
+                    continue
                 if not avisado:
                     avisado = True
                     self.cola.put(("decir", "No puedo usar el micrófono. Revisa que esté conectado y permitido en Windows."))
@@ -802,23 +802,19 @@ class Asistente:
 
     def esfera(self):
         import tkinter as tk
-        T, FONDO = 60, "#010203"
+
+        import esfera
+        escala = esfera.escala_pantalla()
         raiz = tk.Tk()
         raiz.title("JLG IA")
         raiz.overrideredirect(True)
-        raiz.attributes("-topmost", True, "-transparentcolor", FONDO)
-        raiz.geometry(f"{T}x{T}+{raiz.winfo_screenwidth() - T - 18}+{raiz.winfo_screenheight() - T - 70}")
-        lienzo = tk.Canvas(raiz, width=T, height=T, bg=FONDO, highlightthickness=0, cursor="hand2")
-        lienzo.pack()
-        halo = lienzo.create_oval(0, 0, 0, 0, outline="", fill="#0f2a25")
-        bola = lienzo.create_oval(0, 0, 0, 0, outline="", fill="#3b3b46")
-        lienzo.create_oval(22, 20, 29, 27, outline="", fill="#ffffff")
+        raiz.attributes("-topmost", True)
+        T = round(esfera.LADO * escala)
+        raiz.geometry(f"{T}x{T}+{raiz.winfo_screenwidth() - T - round(4 * escala)}+{raiz.winfo_screenheight() - T - round(56 * escala)}")
+        raiz.configure(cursor="hand2")
         raiz.update_idletasks()
-        # No roba el foco al tocarla (así «escribe aquí» sigue apuntando a tu ventana) ni sale en Alt+Tab
-        u = ctypes.windll.user32
-        u.GetParent.restype = ctypes.c_void_p
-        h = ctypes.c_void_p(u.GetParent(ctypes.c_void_p(raiz.winfo_id())))
-        u.SetWindowLongW(h, -20, u.GetWindowLongW(h, -20) | 0x08000000 | 0x80)
+        threading.Thread(target=self.trabajar, daemon=True).start()  # el saludo no espera al dibujo
+        dibujo, superficie = esfera.Dibujo(escala), esfera.Superficie(raiz.winfo_id(), T)
 
         arrastre = {}
 
@@ -852,24 +848,22 @@ class Asistente:
             m.add_command(label="Cerrar JLG IA", command=lambda: os._exit(0))
             m.tk_popup(e.x_root, e.y_root)
 
-        lienzo.bind("<ButtonPress-1>", pulsar)
-        lienzo.bind("<B1-Motion>", mover)
-        lienzo.bind("<ButtonRelease-1>", lambda e: None if arrastre.get("movido") else self.clic())
-        lienzo.bind("<Button-3>", menu)
+        raiz.bind("<ButtonPress-1>", pulsar)
+        raiz.bind("<B1-Motion>", mover)
+        raiz.bind("<ButtonRelease-1>", lambda e: None if arrastre.get("movido") else self.clic())
+        raiz.bind("<Button-3>", menu)
+
+        suave = {"nivel": 0.0}
 
         def animar():
-            activo = self.estado in ("escuchando", "te_escucho", "pensando", "hablando")
-            nivel = self.oido.nivel if self.oido and self.estado in ("escuchando", "te_escucho") else (
-                0.5 + 0.5 * math.sin(time.time() * 6) if activo else 0)
-            c, r = T / 2, 17 + 3 * nivel
-            lienzo.coords(bola, c - r, c - r, c + r, c + r)
-            lienzo.itemconfig(bola, fill=self.COLORES[self.estado])
-            g = r + 3 + 6 * nivel if activo else 0
-            lienzo.coords(halo, c - g, c - g, c + g, c + g)
-            raiz.after(60 if activo else 250, animar)
+            estado = self.estado
+            activo = estado in ("escuchando", "te_escucho", "pensando", "hablando")
+            nivel = self.oido.nivel if self.oido else 0.0
+            suave["nivel"] += (nivel - suave["nivel"]) * 0.45  # sigue la voz sin dar saltos
+            superficie.pintar(dibujo.fotograma(estado, time.time(), suave["nivel"]))
+            raiz.after(40 if activo else 400 if estado == "silenciado" else 100, animar)
 
         animar()
-        threading.Thread(target=self.trabajar, daemon=True).start()
         raiz.mainloop()
 
 
