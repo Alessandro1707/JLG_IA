@@ -56,6 +56,12 @@ La web ofrece la descarga en `/asistente`. El ZIP se arma con la lista cerrada `
 `INSTALAR.bat` lo copia a la carpeta «JLG IA» del usuario, instala Python si falta, y pide el nombre y una clave propia de Gemini.
 Abrirlo de nuevo con una versión más reciente actualiza sin borrar nada. `DESINSTALAR.bat` lo quita.
 
+### Publicar una versión nueva del asistente
+Sube el número de `version.json` y resume las novedades en una frase (JLG la lee en voz alta). Sin cambiar el número, nadie recibe la
+actualización. Cada asistente mira `/asistente/version` una vez al día y pregunta antes de instalar; también con «busca actualizaciones»
+o desde la esfera. `actualizar.py` comprueba la descarga, guarda la versión anterior y la recupera si la nueva no arranca. La copia con
+`.git` no se actualiza sola.
+
 ## Asistente de voz en segundo plano (Windows)
 Ejecuta `activar_inicio.bat` una vez. Al iniciar sesión en Windows, JLG IA te saluda con la hora y tus pendientes y
 queda atento, sin navegador ni ventana: solo una esfera en la esquina.

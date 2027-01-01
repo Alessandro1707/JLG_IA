@@ -581,6 +581,7 @@ class Asistente:
     def __init__(self):
         self.estado, self.silenciado, self.ultimo = "iniciando", False, ""
         self.cola = queue.Queue()
+        self.relevar, self.version_fallida = False, None
         self.oido = self.cerebro = self.voz = None
 
     # ---- sonido y órdenes (hilos)
@@ -699,6 +700,7 @@ class Asistente:
             import autonomo
             cerebro.pc.gestor = autonomo.Gestor(
                 cerebro.s, lambda texto, tarea: self.cola.put(("encargo", (texto, tarea))), cerebro.recordar)
+            cerebro.pc.actualizador = self.pedir_actualizacion
             self.cerebro = cerebro
             if self.cerebro.uid is None:
                 self.voz.decir("Todavía no hay ninguna cuenta en esta computadora. Crea la tuya abriendo iniciar punto bat.")
@@ -715,7 +717,17 @@ class Asistente:
         if not saludo:
             self.decir(" ".join(cerebro.saludo()))
         print(f"{datetime.now():%d/%m %H:%M:%S} listo para escuchar")
+        import actualizar
+        marca = actualizar.leer_marca(borrar=True)
+        if marca.get("resultado") == "bien":
+            self.decir("Ya tengo la versión nueva.", fija=True)
+        elif marca.get("resultado") == "mal":
+            self.decir("La versión nueva no arrancó bien, así que volví a la anterior.", fija=True)
+        self.version_fallida = marca.get("fallida") or (marca.get("version") if marca.get("resultado") == "mal" else None)
+        if self.version_fallida:  # no se vuelve a ofrecer sola; pidiéndola sí
+            actualizar.anotar(BASE, fallida=self.version_fallida)
         self.decir("Ya te escucho. ¿En qué te ayudo?", fija=True)
+        threading.Thread(target=self.vigilar_versiones, daemon=True).start()
         while True:
             tipo, dato = self.cola.get()
             try:
@@ -723,11 +735,71 @@ class Asistente:
                     self.atender(*dato)
                 elif tipo == "encargo":
                     self.contar_encargo(*dato)
+                elif tipo == "version":
+                    self.ofrecer_version(dato)
                 else:
                     self.decir(dato)
             except Exception as e:
                 print(f"Error al atender: {type(e).__name__}: {str(e)[:200]}")
                 self.poner("espera")
+            if self.relevar:  # ya se ha dicho en voz alta: se cierra y arranca la versión nueva
+                import actualizar
+                actualizar.lanzar_relevo()
+                os._exit(0)
+
+    # ---- actualizaciones
+    def vigilar_versiones(self):
+        """Una vez al día. Si no hay internet o la web no contesta, lo intenta más tarde sin molestar."""
+        import actualizar
+        if actualizar.es_desarrollo():
+            return
+        time.sleep(180)  # primero que la PC termine de arrancar
+        while True:
+            espera = 24 * 3600
+            try:
+                datos = actualizar.buscar()
+                if datos and datos["version"] != self.version_fallida:
+                    self.cola.put(("version", datos))
+            except Exception as e:
+                print(f"Actualizaciones: {str(e)[:120]}")
+                espera = 2 * 3600
+            time.sleep(espera)
+
+    def pedir_actualizacion(self):
+        """Lo pidió la persona, con la voz o desde la esfera. Busca aparte, porque la web puede tardar en despertar."""
+        import actualizar
+        if actualizar.es_desarrollo():
+            return "Esta es la copia donde se programa JLG, así que no se actualiza desde la web."
+
+        def mirar():
+            try:
+                datos = actualizar.buscar()
+                self.cola.put(("version", datos) if datos else ("decir", "Ya tienes la última versión."))
+            except Exception as e:
+                print(f"Actualizaciones: {str(e)[:120]}")
+                self.cola.put(("decir", "No pude mirar si hay una versión nueva. Prueba más tarde."))
+        threading.Thread(target=mirar, daemon=True).start()
+        return "Voy a mirar. Puede tardar un minuto."
+
+    def ofrecer_version(self, datos):
+        pc, uid = self.cerebro.pc, self.cerebro.uid
+        if pc.hay_pendiente(uid) or pc.en_dialogo(uid) or (pc.gestor and pc.gestor.tarea):
+            threading.Timer(30, lambda: self.cola.put(("version", datos))).start()
+            return
+
+        def hacer():
+            import actualizar
+            self.poner("pensando")
+            try:
+                actualizar.instalar(datos)
+            except Exception as e:
+                print(f"Actualización: {type(e).__name__}: {str(e)[:200]}")
+                return f"No pude actualizarme: {str(e)[:120]}. Sigo con la versión de siempre."
+            self.relevar = True
+            return "Listo. Me cierro un momento y vuelvo con la versión nueva."
+        pc.ofrecer(uid, "", [("actualizar JLG", hacer)])
+        novedades = re.sub(r"[^\w\s,.;:áéíóúñü¿?¡!-]", "", str(datos.get("novedades") or ""))[:200]
+        self.decir(f"Hay una versión nueva de JLG{': ' + novedades if novedades else ''}. ¿La instalo?")
 
     def contar_encargo(self, texto, tarea):
         """Dice cómo va o cómo acabó un encargo y, si toca, ofrece abrir lo creado o hacer lo propuesto."""
@@ -845,6 +917,7 @@ class Asistente:
                           command=lambda: self.silenciar(not self.silenciado))
             if self.cerebro:
                 m.add_command(label="Añadir contacto de WhatsApp…", command=nuevo_contacto)
+                m.add_command(label="Buscar actualizaciones", command=lambda: self.cola.put(("decir", self.pedir_actualizacion())))
             m.add_command(label="Cerrar JLG IA", command=lambda: os._exit(0))
             m.tk_popup(e.x_root, e.y_root)
 

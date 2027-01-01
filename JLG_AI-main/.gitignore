@@ -20,3 +20,6 @@ modelos_voz/
 recordatorios_asistente.json
 contactos_asistente.json
 voz_guardada/
+.version_anterior/
+.version_nueva/
+actualizado.json

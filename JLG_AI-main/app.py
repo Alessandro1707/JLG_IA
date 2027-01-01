@@ -433,7 +433,7 @@ def logout():
 # ---------------------------------------------------------------- descarga del asistente para Windows
 # Lista cerrada: nada que no esté aquí (claves, chats, contactos) puede acabar en la descarga
 ARCHIVOS_ASISTENTE = (
-    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "autonomo.py", "esfera.py", "configurar.py", "control_pc.py",
+    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "actualizar.py", "autonomo.py", "esfera.py", "version.json", "configurar.py", "control_pc.py",
     "database.py", "preparar.bat", "preparar_voz.bat", "activar_inicio.bat", "quitar_inicio.bat", "tarea_inicio.ps1",
     "requirements.txt", "requirements_asistente.txt")
 CARPETAS_ASISTENTE = {"templates": (".html",), "static": (".css", ".js", ".png", ".ico")}
@@ -452,7 +452,10 @@ def paquete_asistente():
                 datos = f.read()
             if ruta.endswith(".bat"):  # Windows necesita CRLF, y el servidor puede tenerlos con LF
                 datos = datos.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-            z.writestr("Instalar JLG IA/" + os.path.relpath(ruta, BASE_DIR).replace(os.sep, "/"), datos)
+            # Fecha fija: el mismo contenido da siempre el mismo archivo, y su huella sirve para comprobar la descarga
+            ficha = zipfile.ZipInfo("Instalar JLG IA/" + os.path.relpath(ruta, BASE_DIR).replace(os.sep, "/"), (2027, 1, 1, 0, 0, 0))
+            ficha.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(ficha, datos)
     return memoria.getvalue()
 
 
@@ -466,6 +469,16 @@ def pagina_asistente():
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "PEN"},
     }, ensure_ascii=False).replace("<", "\\u003c")
     return render_template("descargar.html", ficha=ficha, mb=MB_INSTALACION)
+
+
+@app.get("/asistente/version")
+def version_asistente():
+    with open(os.path.join(BASE_DIR, "version.json"), encoding="utf-8") as f:
+        datos = json.load(f)
+    paquete = paquete_asistente()
+    r = jsonify({**datos, "sha256": hashlib.sha256(paquete).hexdigest(), "bytes": len(paquete)})
+    r.headers["Cache-Control"] = "no-store"
+    return r
 
 
 @app.get("/asistente/descargar")

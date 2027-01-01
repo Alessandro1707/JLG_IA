@@ -24,6 +24,20 @@ def leer_env():
         return {}
 
 
+def nombre_guardado():
+    """Al actualizar a mano no hay que volver a escribirlo."""
+    import sqlite3
+    try:
+        con = sqlite3.connect("file:" + os.path.join(BASE, "asistente.db").replace("\\", "/") + "?mode=ro", uri=True)
+        try:
+            fila = con.execute("SELECT nombre FROM usuarios WHERE es_admin ORDER BY id LIMIT 1").fetchone()
+        finally:
+            con.close()
+        return fila[0] if fila else ""
+    except sqlite3.Error:
+        return ""
+
+
 def comprobar_clave(clave):
     """None si sirve; si no, el motivo."""
     if not re.fullmatch(r"[\w.-]{20,200}", clave):
@@ -69,7 +83,7 @@ def ventana():
     m = ttk.Frame(v, padding=22)
     m.grid()
     previo, salida = leer_env(), {"codigo": 1}
-    nombre, clave = tk.StringVar(), tk.StringVar(value=previo.get("GEMINI_API_KEY", ""))
+    nombre, clave = tk.StringVar(value=nombre_guardado()), tk.StringVar(value=previo.get("GEMINI_API_KEY", ""))
     inicio, acepto, aviso = tk.BooleanVar(value=True), tk.BooleanVar(), tk.StringVar()
 
     def texto(t, fila, **k):
