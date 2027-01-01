@@ -65,7 +65,9 @@ o desde la esfera. `actualizar.py` comprueba la descarga, guarda la versión ant
 ## Asistente de voz en segundo plano (Windows)
 Ejecuta `activar_inicio.bat` una vez. Al iniciar sesión en Windows, JLG IA te saluda con la hora y tus pendientes y
 queda atento, sin navegador ni ventana: solo una esfera en la esquina.
-- Di «Oye JLG» y la orden o la pregunta. Si JLG termina preguntando, contesta sin repetir la frase.
+- Di «Oye JLG» y la orden o la pregunta. Tras responder escucha unos 6 segundos más, sin repetir la frase (se quita con clic derecho).
+  Una voz lejana se ignora, y a las 12 respuestas seguidas hay que volver a decir «Oye JLG».
+- Para interrumpirla mientras habla: «espera», «para», «basta», «silencio», «cállate» o «detente», algo más fuerte que su voz.
 - Esfera: clic para hablar o callarlo, arrastrar para moverla, clic derecho para silenciar el micrófono o cerrar.
 - «Oye JLG» se reconoce en esta PC. Lo que digas después va a Gemini si hace falta para entenderlo o responder.
 - Arranca con una tarea programada, «JLG IA asistente», para no esperar a los demás programas de inicio.

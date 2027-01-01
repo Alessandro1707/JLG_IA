@@ -99,7 +99,7 @@ def ventana():
     ttk.Entry(m, textvariable=clave, width=54, show="•").grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 14))
     ttk.Checkbutton(m, text="Abrir JLG IA al iniciar Windows", variable=inicio).grid(row=6, column=0, columnspan=2, sticky="w")
     ttk.Checkbutton(m, text="Tengo 18 años o más y entiendo lo siguiente:", variable=acepto).grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 2))
-    texto("• El micrófono queda atento a «Oye JLG». Esa frase se reconoce en tu PC; lo que digas después puede enviarse a Google.\n"
+    texto("• El micrófono queda atento a «Oye JLG». Esa frase se reconoce en tu PC; lo que digas después,\n  o justo tras una respuesta, puede enviarse a Google.\n"
           "• Puede abrir programas y archivos. Borrar, enviar, cerrar y apagar siempre te lo pregunta antes.\n"
           "• Los archivos y ventanas que le pidas mirar se envían a Google para entenderlos.", 8, foreground="#555")
     ttk.Label(m, textvariable=aviso, foreground="#b3261e", wraplength=430).grid(row=9, column=0, columnspan=2, sticky="w", pady=6)
