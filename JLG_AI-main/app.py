@@ -187,6 +187,19 @@ def inyectar_seo():
     }
 
 
+@app.after_request
+def marcar_respuesta(r):
+    r.headers["X-JLG"] = "1"  # static/sw.js distingue así la app de la pantalla de carga del alojamiento
+    return r
+
+
+@app.get("/despierta")
+def despierta():
+    r = Response(status=204)
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
 @app.get("/sw.js")
 def trabajador():
     r = send_from_directory(os.path.join(BASE_DIR, "static"), "sw.js", mimetype="text/javascript")

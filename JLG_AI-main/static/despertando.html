@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07070a">
+<meta name="robots" content="noindex">
+<title>JLG IA</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; place-content: center; justify-items: center; gap: 10px; padding: 24px; box-sizing: border-box; text-align: center;
+    background: radial-gradient(circle at 50% 42%, #10201c 0, #07070a 60%); color: #f4f4f6; font-family: Sora, Inter, system-ui, sans-serif; }
+  img { width: 190px; height: 190px; animation: respira 2.6s ease-in-out infinite; filter: drop-shadow(0 0 34px rgba(80, 230, 160, .45)); }
+  h1 { font-size: 21px; font-weight: 600; margin: 6px 0 0; }
+  p { color: #a9a9b6; font-size: 15px; line-height: 1.5; margin: 0; max-width: 300px; min-height: 45px; }
+  button { font: inherit; font-size: 15px; padding: 11px 22px; border: 0; border-radius: 999px; background: #b7f36b; color: #0b1206; cursor: pointer; }
+  [hidden] { display: none; }
+  @keyframes respira { 50% { transform: scale(1.07); } }
+  @media (prefers-reduced-motion: reduce) { img { animation: none; } }
+</style>
+</head>
+<body>
+<img src="/static/orbe/esfera.png" alt="">
+<h1 id="titulo">Despertando a JLG…</h1>
+<p id="texto" role="status">Un momento, suele tardar menos de un minuto.</p>
+<button id="otra" type="button" hidden>Probar otra vez</button>
+<script>
+  // La muestra static/sw.js mientras el servidor gratuito arranca. Al responder, se carga la página pedida.
+  const $ = (id) => document.getElementById(id), inicio = Date.now();
+  const decir = (titulo, texto, boton) => { $('titulo').textContent = titulo; $('texto').textContent = texto; $('otra').hidden = !boton; };
+  async function probar() {
+    if (!navigator.onLine) {
+      decir('No hay internet', 'En cuanto vuelva la conexión, entro yo solo.', false);
+    } else {
+      const s = (Date.now() - inicio) / 1000;
+      if (s > 120) decir('Está tardando más de lo normal', 'Sigo intentándolo. También puedes probar tú.', true);
+      else decir('Despertando a JLG…', s > 25 ? 'Ya casi está…' : 'Un momento, suele tardar menos de un minuto.', false);
+      try {
+        const r = await fetch('/despierta', { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+        if (r.headers.get('X-JLG')) return location.reload();
+      } catch {}
+    }
+    setTimeout(probar, 2000);
+  }
+  $('otra').onclick = () => location.reload();
+  probar();
+</script>
+</body>
+</html>
