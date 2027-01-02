@@ -361,6 +361,11 @@
       margin: 8px 0 10px;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
     }
+    .equipo-nota { color: var(--muted); font-size: 0.88rem; line-height: 1.5; margin: 10px 0; }
+    .equipo-nota a, #equipoEnvios a { color: var(--lime); overflow-wrap: anywhere; }
+    .equipo-codigo { font-size: 2rem; font-weight: 700; letter-spacing: 0.12em; text-align: center; margin: 14px 0; user-select: all; }
+    .equipo-titulo { font-size: 0.95rem; margin: 18px 0 8px; }
+    #equipoEnvios { max-height: 40vh; overflow: auto; } #equipoEnvios span { white-space: pre-wrap; overflow-wrap: anywhere; }
     .msg.model .md a[href^="/api/imagenes/"],
     .msg.model .md a[href^="/api/archivos/"] {
       display: inline-flex;
@@ -677,6 +682,7 @@
 
     <div class="side-foot">
       <button class="side-item" id="openMemory"><svg><use href="#i-memory"/></svg><span>Mi memoria</span><b id="memCount"></b></button>
+      <button class="side-item" id="openEquipo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 19h20"/></svg><span>Mi laptop</span><b id="equipoCount"></b></button>
       <button class="side-item" type="button" data-gx-abrir><svg><use href="#i-palette"/></svg><span>Personalizar (estilo GX)</span></button>
       <button class="side-item" type="button" id="abrirVoz"><svg><use href="#i-mic"/></svg><span>Hablar con JLG</span></button>
       <a class="side-item" href="{{ url_for('pagina_asistente') }}"><svg><use href="#i-headset"/></svg><span>Instalar en PC o celular</span></a>
@@ -959,10 +965,36 @@
   <button class="link-danger" id="clearMemory">Borrar toda la memoria</button>
 </dialog>
 
+<!-- ============ Modal de la laptop ============ -->
+<dialog class="modal" id="equipoModal">
+  <div class="modal-head">
+    <span class="orb orb-sm"></span>
+    <div><h2>Mi laptop</h2><p id="equipoEstado">Comprobando…</p></div>
+    <button class="icon-btn" id="closeEquipo" aria-label="Cerrar"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <div id="equipoSin" hidden>
+    <p class="equipo-nota">Conecta el asistente de Windows para pedirle cosas desde aquí. Puede abrir programas y páginas, poner música, cambiar volumen y brillo, bloquear la laptop, avisarte y hacer tus rutinas. Nada de borrar, cerrar, enviar mensajes ni ver tu pantalla.</p>
+    <p class="equipo-codigo" id="equipoCodigo" hidden></p>
+    <p class="equipo-nota" id="equipoPasos" hidden>En tu laptop: clic derecho en la esfera → <b>Conectar con mi celular…</b> y escribe ese código. Vale 10 minutos. No se lo des a nadie.</p>
+    <button class="btn-primary" id="pedirCodigo" type="button">Pedir código</button>
+    <p class="equipo-nota">¿No tienes el asistente? <a href="/asistente">Descárgalo para Windows</a>.</p>
+  </div>
+  <div id="equipoCon" hidden>
+    <form class="memory-add" id="equipoForm">
+      <input id="equipoInput" placeholder="Por ejemplo: pon modo estudio" maxlength="300" aria-label="Orden para tu laptop">
+      <button class="btn-primary" type="submit">Pedir</button>
+    </form>
+    <p class="equipo-nota" id="equipoRespuesta" role="status"></p>
+    <h3 class="equipo-titulo">Enviado desde tu laptop</h3>
+    <ul class="memory-list" id="equipoEnvios"></ul>
+    <button class="link-danger" id="quitarEquipo" type="button">Desconectar mi laptop</button>
+  </div>
+</dialog>
+
 <script>
 function copiarTextoSeguro(texto) {
   if (navigator.clipboard && window.isSecureContext) {
-    return copiarTextoSeguro(texto).catch(() => fallbackCopiar(texto));
+    return navigator.clipboard.writeText(texto).catch(() => fallbackCopiar(texto));
   }
   return Promise.resolve(fallbackCopiar(texto));
 }
@@ -2635,6 +2667,77 @@ $('#clearMemory').onclick = async () => {
   cargarMemoria();
 };
 
+// ---------------------------------------------------------- mi laptop
+const equipoModal = $('#equipoModal');
+let equipoReloj = null, equipoPidiendo = false;
+$('#openEquipo').onclick = () => { equipoModal.showModal(); cerrarSidebarMovil(); verEquipo(); equipoReloj = setInterval(verEquipo, 5000); };
+$('#closeEquipo').onclick = () => equipoModal.close();
+equipoModal.addEventListener('click', (e) => { if (e.target === equipoModal) equipoModal.close(); });
+equipoModal.addEventListener('close', () => { clearInterval(equipoReloj); $('#equipoCodigo').hidden = $('#equipoPasos').hidden = true; });
+
+async function verEquipo() {
+  let d;
+  try { d = await api('/api/equipo'); } catch { return; }
+  if (!d) return;
+  const visto = Number(localStorage.getItem('jlg-envio-visto') || 0);
+  const abierto = equipoModal.open;
+  if (abierto && d.envios.length) localStorage.setItem('jlg-envio-visto', d.envios[0].id);
+  $('#equipoCount').textContent = abierto ? '' : d.envios.filter(e => e.id > visto).length || '';
+  if (!abierto) return;
+  $('#equipoEstado').textContent = !d.vinculado ? 'Sin conectar todavía.' : d.conectado ? '🟢 Encendida y lista.' : '⚪ Apagada, sin internet o con JLG cerrado.';
+  $('#equipoSin').hidden = d.vinculado;
+  $('#equipoCon').hidden = !d.vinculado;
+  const ul = $('#equipoEnvios'), firma = d.envios.map(e => e.id).join();
+  if (ul.dataset.firma === firma && ul.children.length) return;
+  ul.dataset.firma = firma;
+  ul.innerHTML = d.envios.length ? '' : '<li class="empty">Dile a JLG en tu laptop: «manda esto a mi celular».</li>';
+  d.envios.forEach(e => {
+    const li = document.createElement('li');
+    li.innerHTML = `<i></i><span></span><button class="icon-btn tiny" title="Copiar"><svg><use href="#i-copy"/></svg></button><button class="icon-btn tiny" title="Borrar"><svg><use href="#i-trash"/></svg></button>`;
+    const texto = li.querySelector('span'), [copiar, borrar] = li.querySelectorAll('button');
+    if (/^https?:\/\/\S+$/.test(e.texto)) {
+      const a = document.createElement('a');
+      a.href = e.texto; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = e.texto;
+      texto.appendChild(a);
+    } else texto.textContent = e.texto;
+    copiar.onclick = async () => { await copiarTextoSeguro(e.texto); mostrarToast('Copiado'); };
+    borrar.onclick = async () => { await api(`/api/equipo/envios/${e.id}`, { method: 'DELETE' }); verEquipo(); };
+    ul.appendChild(li);
+  });
+}
+$('#pedirCodigo').onclick = async () => {
+  const d = await api('/api/equipo/codigo', { method: 'POST', body: '{}' });
+  if (!d?.codigo) return;
+  $('#equipoCodigo').textContent = d.codigo;
+  $('#equipoCodigo').hidden = $('#equipoPasos').hidden = false;
+  $('#pedirCodigo').textContent = 'Pedir otro código';
+};
+$('#equipoForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const v = $('#equipoInput').value.trim(), salida = $('#equipoRespuesta');
+  if (!v || equipoPidiendo) return;
+  equipoPidiendo = true;
+  salida.textContent = 'Enviando…';
+  try {
+    const d = await api('/api/equipo/orden', { method: 'POST', body: JSON.stringify({ texto: v }) });
+    if (!d || d.error) { salida.textContent = d?.error || 'No se pudo enviar.'; return; }
+    $('#equipoInput').value = '';
+    for (let i = 0; i < 65; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      const o = await api(`/api/equipo/orden/${d.id}`);
+      if (o && !['espera', 'tomada'].includes(o.estado)) { salida.textContent = (o.respuesta || 'Hecho.').replace(/\*\*/g, ''); return; }
+      salida.textContent = o?.estado === 'tomada' ? 'Tu laptop ya la tiene…' : 'Esperando a tu laptop…';
+    }
+    salida.textContent = 'Tu laptop no contestó.';
+  } catch { salida.textContent = 'Se cortó la conexión. Prueba otra vez.'; }
+  finally { equipoPidiendo = false; }
+};
+$('#quitarEquipo').onclick = async () => {
+  if (!confirm('¿Desconectar tu laptop? Para volver a usarla tendrás que pedir otro código.')) return;
+  await api('/api/equipo', { method: 'DELETE' });
+  verEquipo();
+};
+
 // ---------------------------------------------------------- modo, motor, personalidad y voz
 let modo = localStorage.getItem('jlg-modo') || 'rapido';
 function ponerModo(m) {
@@ -2795,6 +2898,7 @@ cargarMotoresApi();
 // ---------------------------------------------------------- inicio
 cargarConversaciones();
 contarMemoria();
+verEquipo();
 pintarRecordatorios();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 

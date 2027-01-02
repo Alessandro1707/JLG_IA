@@ -501,7 +501,20 @@ class Cerebro:
             if vence <= time.time():
                 vence += 86400
         with self.candado:
-            self.recordatorios.append({"texto": datos.get("texto") or "Recordatorio", "vence": vence})
+            nuevo = {"texto": datos.get("texto") or "Recordatorio", "vence": vence}
+            if datos.get("de"):  # al repetir una rutina, su aviso empieza de nuevo en vez de sonar dos veces
+                nuevo["de"] = datos["de"]
+                self.recordatorios = [r for r in self.recordatorios if (r.get("de"), r["texto"]) != (nuevo["de"], nuevo["texto"])]
+            self.recordatorios.append(nuevo)
+            self._guardar()
+
+    def pendientes(self):
+        with self.candado:
+            return [dict(r) for r in self.recordatorios]
+
+    def quitar(self, avisos):
+        with self.candado:
+            self.recordatorios = [r for r in self.recordatorios if r not in avisos]
             self._guardar()
 
     def vencidos(self):
@@ -674,6 +687,7 @@ class Asistente:
         self.oido = self.cerebro = self.voz = None
         self.seguidas = 0
         self.abrir_reporte, self.respondido = False, ""
+        self.movil = None
         try:
             with open(AJUSTES, encoding="utf-8") as f:
                 self.seguir = json.load(f).get("seguir_escuchando", True) is True
@@ -827,6 +841,7 @@ class Asistente:
                 cerebro.s, lambda texto, tarea: self.cola.put(("encargo", (texto, tarea))), cerebro.recordar)
             cerebro.pc.actualizador = self.pedir_actualizacion
             cerebro.pc.rutinas.avisar = cerebro.recordar
+            cerebro.pc.avisos.fuente = cerebro
             cerebro.pc.reportador = self.pedir_reporte
             self.cerebro = cerebro
             if self.cerebro.uid is None:
@@ -845,6 +860,11 @@ class Asistente:
         if not saludo:
             self.decir(" ".join(cerebro.saludo()))
         print(f"{datetime.now():%d/%m %H:%M:%S} listo para escuchar")
+        import movil
+        self.movil = movil.Enlace(lambda oid, texto: self.cola.put(("celular", (oid, texto, time.time()))),
+                                  lambda: self.cola.put(("decir", "Desconectaron tu celular desde la web.")))
+        cerebro.pc.al_movil = self.movil.enviar
+        cerebro.pc.ultima_respuesta = lambda: self.respondido
         import actualizar
         marca = actualizar.leer_marca(borrar=True)
         if marca.get("resultado") == "bien":
@@ -863,6 +883,8 @@ class Asistente:
                     self.atender(*dato)
                 elif tipo == "encargo":
                     self.contar_encargo(*dato)
+                elif tipo == "celular":
+                    self.atender_celular(*dato)
                 elif tipo == "version":
                     self.ofrecer_version(dato)
                 else:
@@ -892,6 +914,32 @@ class Asistente:
                 print(f"Actualizaciones: {str(e)[:120]}")
                 espera = 2 * 3600
             time.sleep(espera)
+
+    def atender_celular(self, oid, texto, llego):
+        """Una orden que llega del celular. Siempre se oye en la laptop, para que nadie la use a escondidas."""
+        import movil
+        if time.time() - llego > 30:
+            self.movil.responder(oid, "La laptop estaba ocupada y no lo hizo. Prueba otra vez.")
+            return
+        try:
+            respuesta = movil.hacer(self.cerebro, texto)
+        except Exception as e:
+            print(f"Error al atender: {type(e).__name__}: {str(e)[:200]}")
+            respuesta = "No pude hacerlo en la laptop."
+        self.movil.responder(oid, respuesta)
+        self.decir(f"Desde tu celular: {re.sub(r'[?¿]', '', texto)}.")
+
+    def conectar_celular(self, codigo):
+        def probar():
+            error = self.movil.vincular(codigo)
+            self.cola.put(("decir", error or "Listo, conecté tu celular. Ya puedes pedirme cosas desde la web."))
+        threading.Thread(target=probar, daemon=True).start()
+
+    def desconectar_celular(self):
+        def cortar():
+            self.movil.desvincular()
+            self.cola.put(("decir", "Desconecté tu celular."))
+        threading.Thread(target=cortar, daemon=True).start()
 
     def pedir_reporte(self):
         self.abrir_reporte = True  # la ventana la abre el hilo de la esfera
@@ -1041,6 +1089,12 @@ class Asistente:
                     self.cerebro.pc.guardar_contacto(nombre.strip()[:40], valido)
                 messagebox.showinfo("JLG IA", f"Guardé a {nombre}." if valido else "Ese número no es válido.", parent=raiz)
 
+        def conectar():
+            from tkinter import simpledialog
+            codigo = simpledialog.askstring("JLG IA", "En tu celular entra en la web de JLG, abre el menú, toca\n«Mi laptop» y pide un código. Escríbelo aquí:", parent=raiz)
+            if codigo and codigo.strip():
+                self.conectar_celular(codigo.strip())
+
         def menu(e):
             m = tk.Menu(raiz, tearoff=0)
             if self.ultimo:
@@ -1051,6 +1105,9 @@ class Asistente:
             m.add_command(label=("✓ " if self.seguir else "") + "Seguir escuchando tras responder", command=self.cambiar_seguir)
             if self.cerebro:
                 m.add_command(label="Añadir contacto de WhatsApp…", command=nuevo_contacto)
+                if self.movil:
+                    m.add_command(label="Desconectar mi celular" if self.movil.clave else "Conectar con mi celular…",
+                                  command=self.desconectar_celular if self.movil.clave else conectar)
                 m.add_command(label="Buscar actualizaciones", command=lambda: self.cola.put(("decir", self.pedir_actualizacion())))
             m.add_command(label="Reportar un problema…", command=self.pedir_reporte)
             m.add_command(label="Cerrar JLG IA", command=lambda: os._exit(0))

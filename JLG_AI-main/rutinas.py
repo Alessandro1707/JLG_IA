@@ -275,7 +275,8 @@ def usar(uid, a):
                 if not avisar:
                     fallos.append("⚠️ Los avisos solo los pongo desde el asistente de voz.")
                     continue
-                avisar({"segundos": p["minutos"] * 60, "texto": p["texto"] or f"ya pasó el tiempo de {a['clave']}"})
+                avisar({"segundos": p["minutos"] * 60, "texto": p["texto"] or f"ya pasó el tiempo de {a['clave']}",
+                        "de": a["clave"]})
                 aviso = f" Te aviso en {p['minutos']} minuto{'' if p['minutos'] == 1 else 's'}."
                 continue
             if p["accion"] == "ventana" and p["nombre"]:

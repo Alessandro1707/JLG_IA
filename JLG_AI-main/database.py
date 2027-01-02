@@ -135,6 +135,23 @@ class ReporteAsistente(db.Model):
     creado = db.Column(db.DateTime(timezone=True), default=ahora)
 
 
+class Equipo(db.Model):
+    """La laptop conectada a una cuenta. De su clave solo se guarda la huella."""
+    __tablename__ = "equipos"
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"), primary_key=True, autoincrement=False)
+    clave_hash = db.Column(db.String(64), unique=True, nullable=False)
+    creado = db.Column(db.Integer, default=0, nullable=False)
+
+
+class EnvioMovil(db.Model):
+    """Textos que la laptop mandó al celular."""
+    __tablename__ = "envios_movil"
+    id = db.Column(db.Integer, primary_key=True)
+    usuario_id = db.Column(db.Integer, db.ForeignKey("usuarios.id"), nullable=False, index=True)
+    texto = db.Column(db.Text, nullable=False)
+    creado = db.Column(db.Integer, default=0, nullable=False)
+
+
 class Imagen(db.Model):
     """Imágenes creadas. En el servidor el disco se vacía en cada reinicio: aquí no se pierden."""
     __tablename__ = "imagenes"

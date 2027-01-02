@@ -90,6 +90,13 @@ Se guardan con un «sí» en `rutinas_asistente.json` y se usan diciendo «modo 
 «qué hace modo estudio» y «borra la rutina modo estudio». Cerrar programas y apagar piden un «sí» cada vez; mandar mensajes o tocar
 archivos no se puede meter en una rutina.
 
+Avisos: «qué avisos tengo», «cancela el aviso de tomar agua», «cancela el aviso de modo estudio» o «cancela todos los avisos».
+
+Laptop y celular: en la web, menú → «Mi laptop» → «Pedir código»; en la laptop, clic derecho en la esfera → «Conectar con mi celular…». Desde el
+celular, «pon modo estudio en mi laptop» o el panel; desde la laptop, «manda esto a mi celular» (lo copiado), «manda la última respuesta…» o
+«manda a mi celular comprar pan». La laptop pregunta a la web cada 12 s (`movil.py`), sin abrir puertos, y solo acepta la lista `REMOTAS`: nada que
+pida un «sí», ni archivos, ni pantalla. Las órdenes viven en memoria del servidor (`enlace.py`), así que la web debe tener un solo proceso.
+
 Encargos de varios pasos: «prepárame un resumen de Machu Picchu en Word», «resume mis apuntes de historia y recuérdame
 repasarlos». Trabaja en segundo plano y avisa al terminar; «cómo vas» y «cancela la tarea» funcionan mientras tanto. Lo que crea
 va a Documentos, carpeta JLG IA. Tope de 12 pasos (`PASOS_AUTONOMO`). Tras leer un archivo tuyo, ese encargo ya no usa internet.

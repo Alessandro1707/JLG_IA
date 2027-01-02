@@ -20,7 +20,7 @@ ANTERIOR, NUEVA, MARCA = ".version_anterior", ".version_nueva", "actualizado.jso
 TIPOS = (".py", ".pyw", ".bat", ".ps1", ".txt", ".md", ".json", ".html", ".css", ".js", ".png", ".ico")
 # Aunque llegaran en el paquete, esto es de la persona y no se sobrescribe
 INTOCABLES = {"api.env", ".env", "asistente.db", "contactos_asistente.json", "recordatorios_asistente.json",
-              "ajustes_asistente.json", "rutinas_asistente.json", MARCA}
+              "ajustes_asistente.json", "rutinas_asistente.json", "enlace_asistente.json", MARCA}
 SIN_VENTANA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 

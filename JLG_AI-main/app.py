@@ -64,11 +64,12 @@ except ImportError:
     edge_tts = None
 
 import control_pc
+import enlace
 from sqlalchemy.exc import IntegrityError
 
 from werkzeug.security import generate_password_hash
 
-from database import (Conversacion, Imagen, Mensaje, Recuerdo, RegistroPendiente, Reporte, ReporteAsistente, Uso, Usuario, ahora, database_url, db,
+from database import (Conversacion, EnvioMovil, Imagen, Mensaje, Recuerdo, RegistroPendiente, Reporte, ReporteAsistente, Uso, Usuario, ahora, database_url, db,
                       importar_historial_antiguo, init_db)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -145,6 +146,10 @@ def login_requerido(f):
             return redirect(url_for("login"))
         return f(*args, **kwargs)
     return envoltura
+
+
+enlace.montar(app, login_requerido)
+
 
 def url_publica():
     return (os.getenv("PUBLIC_URL") or request.url_root).strip().rstrip("/")
@@ -447,7 +452,7 @@ def logout():
 # ---------------------------------------------------------------- descarga del asistente para Windows
 # Lista cerrada: nada que no esté aquí (claves, chats, contactos) puede acabar en la descarga
 ARCHIVOS_ASISTENTE = (
-    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "actualizar.py", "autonomo.py", "rutinas.py", "reportar.py", "esfera.py", "version.json", "configurar.py", "control_pc.py",
+    "INSTALAR.bat", "DESINSTALAR.bat", "LEEME.md", "app.py", "asistente.pyw", "actualizar.py", "autonomo.py", "rutinas.py", "avisos.py", "reportar.py", "enlace.py", "movil.py", "esfera.py", "version.json", "configurar.py", "control_pc.py",
     "database.py", "preparar.bat", "preparar_voz.bat", "activar_inicio.bat", "quitar_inicio.bat", "tarea_inicio.ps1",
     "requirements.txt", "requirements_asistente.txt")
 CARPETAS_ASISTENTE = {"templates": (".html",), "static": (".css", ".js", ".png", ".ico")}
@@ -547,6 +552,8 @@ def eliminar_cuenta():
             Uso.query.filter_by(usuario_id=u.id).delete()
             Reporte.query.filter_by(usuario_id=u.id).delete()
             Imagen.query.filter_by(usuario_id=u.id).delete()
+            EnvioMovil.query.filter_by(usuario_id=u.id).delete()
+            enlace.olvidar(u.id)
             db.session.delete(u)  # arrastra chats, mensajes y recuerdos
             db.session.commit()
             session.clear()
@@ -2975,6 +2982,24 @@ def fuentes_markdown(resultados):
     return "\n\n---\n**Fuentes:** " + " · ".join(enlaces) if enlaces else ""
 
 
+_MI_LAPTOP = r"(?:mi|la)\s+(?:laptop|pc|compu|computadora|ordenador)"
+
+
+def orden_para_laptop(texto):
+    """«pon modo estudio en mi laptop»: lo que hay que pedirle, o None. Solo si empieza como una orden."""
+    t = re.sub(r"^\W*(?:oye\W+)?(?:jlg\W+)?(?:por favor\W+)?|[\s.!?]+$", "", unicodedata.normalize("NFC", texto or "").strip(), flags=re.I)
+    if len(t) > 300 or not re.search(rf"\b{_MI_LAPTOP}\b", t, re.I):
+        return None
+    if re.fullmatch(rf"(?:bloquea|apaga|reinicia|suspende)\s+{_MI_LAPTOP}", t, re.I):
+        return t
+    m = (re.fullmatch(rf"(?:dile\s+a\s+{_MI_LAPTOP}\s+que|(?:en|a)\s+{_MI_LAPTOP}\s*[,:]?)\s+(.+)", t, re.I | re.S)
+         or re.fullmatch(rf"(.+?)\s*,?\s+en\s+{_MI_LAPTOP}", t, re.I | re.S))
+    if not m or not re.match(r"(?:pon|abr|activ|inici|empiez|empiec|sub|baj|minimi|maximi|bloque|avis|recuerd|reproduc|busc|cierr|apag|borr|modo |rutina |escrib|haz )",
+                             sin_tildes(m.group(1).lower())):
+        return None
+    return m.group(1).strip()
+
+
 def accion_movil(texto):
     """Lo que un teléfono puede abrir desde la web. Siempre queda en manos de la persona: marcar, enviar o ir."""
     original = unicodedata.normalize("NFC", texto).strip().lstrip("¡¿ ").rstrip(". ")
@@ -3123,8 +3148,10 @@ def chat():
     es_movil = request.form.get("movil") == "1" and not control_local
     # A media orden (dictando un mensaje o esperando el «sí»), lo que diga es la respuesta y no otra petición
     a_medias = control_local and (control_pc.en_dialogo(u.id) or control_pc.hay_pendiente(u.id) or control_pc.sobre_rutinas(texto))
+    orden_laptop = None if control_local or es_agente or archivo else orden_para_laptop(texto)
+    a_medias = a_medias or bool(orden_laptop)
     respuesta_app, url_abrir = (None, None) if es_agente or a_medias else intentar_abrir_app(u, texto)
-    if es_movil and not (es_agente or respuesta_app or archivo) and texto:
+    if es_movil and not (es_agente or respuesta_app or archivo or orden_laptop) and texto:
         respuesta_app, url_abrir = accion_movil(texto)
     if url_abrir and control_local:
         # La ventana del asistente bloquea las pestañas que nadie pulsó: la abre Windows
@@ -3185,6 +3212,14 @@ def chat():
         if aviso_pantalla:
             trozos.append(aviso_pantalla)
             yield aviso_pantalla
+        elif orden_laptop:
+            oid, problema = enlace.pedir(uid, orden_laptop)
+            db.session.commit()  # no se retiene la conexión mientras se espera a la laptop
+            if oid:
+                yield "💻 Se lo pido a tu laptop…\n\n"
+            dicho = enlace.esperar(uid, oid) if oid else f"💻 {problema}"
+            trozos.append(dicho)
+            yield dicho
         elif acciones:
             hecho = control_pc.ejecutar(uid, acciones)
             trozos.append(hecho)
@@ -3424,7 +3459,7 @@ def chat():
         if mirando:
             control_pc.sugerir(uid, respuesta)
         # Una orden o lo que se ve en pantalla no dicen nada de la persona: no se gasta otra consulta en recordarlo
-        if texto and not (acciones or mirando or es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen):
+        if texto and not (acciones or mirando or orden_laptop or es_offline or es_agente or respuesta_app or respuesta_rec or tipo_archivo or prompt_imagen):
             threading.Thread(target=extraer_recuerdos, args=(uid, texto, respuesta), daemon=True).start()
 
     resp = Response(stream_with_context(generar()), mimetype="text/plain; charset=utf-8")

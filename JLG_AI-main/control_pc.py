@@ -546,6 +546,8 @@ def captura():
 # preparar_*() no toca nada: devuelve (lo que se va a hacer, función que lo hace). La función queda
 # guardada con los datos ya resueltos y solo la ejecuta un «sí» de la persona. La IA no puede darlo.
 SEGUNDOS_PARA_CONFIRMAR = 45
+al_movil = None  # función del asistente de voz que manda un texto al celular de la persona
+ultima_respuesta = lambda: ""  # noqa: E731  lo último que contestó, también del asistente de voz
 reportador = None  # función del asistente de voz que abre el formulario para reportar un problema
 actualizador = None  # función del asistente de voz que busca una versión nueva y la ofrece
 def explicar_fallo():  # app.py la cambia por una que distingue sin internet, sin cuota…
@@ -828,8 +830,9 @@ def espera_rutina(uid):
 
 
 def sobre_rutinas(texto):
-    """True si habla de una rutina: app.py no debe tomarlo por «abre…», un recordatorio o un documento."""
-    return bool(rutinas.reconocer(_sin_saludo(texto)))
+    """True si habla de una rutina o de sus avisos: app.py no debe tomarlo por «abre…», un recordatorio o un documento."""
+    t = _sin_saludo(texto)
+    return bool(avisos.reconocer(t) or rutinas.reconocer(t) or (al_movil and movil.reconocer(texto)))
 
 
 def espera_numero(uid):
@@ -935,6 +938,31 @@ def ofrecer(uid, texto, tareas):
     return True
 
 
+def mandar_movil(uid, a):
+    """A su propio celular. Lo copiado se enseña y pide un «sí»: puede ser algo que no recordaba haber copiado."""
+    que, texto = a.get("que"), str(a.get("texto") or "").strip()
+    if not al_movil:
+        return "📱 Eso lo hago desde el asistente de voz de la laptop."
+    if que == "no":
+        return "📱 Por ahora solo puedo mandar texto y enlaces a tu celular, no archivos ni imágenes."
+    if que == "texto":
+        return al_movil(texto[:1].upper() + texto[1:])
+    if que == "respuesta":
+        return al_movil(ultima_respuesta()) if ultima_respuesta() else "📱 Todavía no te contesté nada que mandar."
+    codigo, copiado = _powershell("[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw")
+    copiado = copiado.strip()[:4000] if codigo == 0 else ""
+    if not copiado:
+        return "📱 No tienes ningún texto copiado. Cópialo primero con Control C."
+    if re.match(r"https?://\S+$", copiado):
+        muestra = f"el enlace de {re.sub(r'^https?://(?:www[.])?|[/?#].*$', '', copiado)}"
+    elif not re.search(r"\s", copiado) and re.search(r"\d", copiado) and len(copiado) >= 6:  # puede ser una clave: no se lee en voz alta
+        muestra = f"lo que copiaste, un texto sin espacios de {len(copiado)} caracteres"
+    else:
+        corto = " ".join(copiado.split())
+        muestra = f"lo que copiaste: «{corto[:80]}{'…' if len(corto) > 80 else ''}»"
+    return f"mandar a tu celular {muestra}", lambda: al_movil(copiado)
+
+
 def borrador_correo(uid, a):
     from urllib.parse import quote
     para = str(a.get("para") or "").strip()
@@ -946,6 +974,8 @@ def borrador_correo(uid, a):
 CONFIRMABLES = {
     "borrar": preparar_borrar, "mover": preparar_mover, "renombrar": preparar_renombrar, "cerrar": preparar_cerrar,
     "apagar": preparar_apagar, "dato": responder_dialogo, "guardar_contacto": preparar_contacto, "mensaje": preparar_mensaje,
+    "movil_mandar": mandar_movil,
+    "aviso_todos": lambda uid, a: avisos.preparar_todos(uid, a),
     "rutina_guardar": lambda uid, a: rutinas.preparar_guardar(uid, a), "rutina_borrar": lambda uid, a: rutinas.preparar_borrar(uid, a),
 }
 
@@ -965,6 +995,10 @@ ACCIONES = {
     "brillo": lambda uid, a: brillo(a.get("nivel"), a.get("cambio")),
     "captura": lambda uid, a: captura(),
     "sugerencia": usar_sugerencia,
+    "aviso_listar": lambda uid, a: avisos.listar(uid, a),
+    "aviso_cancelar": lambda uid, a: avisos.cancelar(uid, a),
+    "aviso_rutina": lambda uid, a: avisos.de_rutina(uid, a),
+    "aviso_elegido": lambda uid, a: avisos.elegido(uid, a),
     "rutina_pregunta": lambda uid, a: rutinas.preguntar(uid, a),
     "rutina_listar": lambda uid, a: rutinas.listar(uid, a),
     "rutina_explicar": lambda uid, a: rutinas.explicar(uid, a),
@@ -1154,13 +1188,18 @@ def interpretar(uid, texto, pedir_json=None, previos=()):
             return [{"accion": "cancelar"}]
     if espera_rutina(uid) and t:
         return [{"accion": "cancelar"}] if _NO.fullmatch(t) else rutinas.responder(_dialogo(uid), texto.strip(), pedir_json)
+    if t and (_dialogo(uid) or {}).get("falta") == "aviso":
+        return [{"accion": "cancelar"}] if _NO.fullmatch(t) or t in ("ninguno", "ninguna") else avisos.responder(_dialogo(uid), t)
     if texto.strip() and _dialogo(uid):  # con el texto entero: «Hola» también puede ser el mensaje
         return [{"accion": "cancelar"}] if _NO.fullmatch(_norm(texto)) and t != "espera" else [{"accion": "dato", "dato": texto.strip()}]
     t = re.sub(r"\s+por favor$", "", t)
     if gestor and gestor.activa(uid) and (_orden_simple(t) or {}).get("accion") == "estado_tarea":
         return [{"accion": "estado_tarea"}]
     if t and len(t) <= 1500:
-        de_rutina = rutinas.acciones(t, texto.strip(), pedir_json)
+        al_cel = al_movil and movil.reconocer(texto)
+        if al_cel:
+            return [{"accion": "movil_mandar", "que": al_cel[0], "texto": al_cel[1]}]
+        de_rutina = avisos.acciones(t) or rutinas.acciones(t, texto.strip(), pedir_json)
         if de_rutina:
             return de_rutina
     if not t or len(t) > 1500 or not _PISTAS.search(t):
@@ -1192,7 +1231,7 @@ def interpretar(uid, texto, pedir_json=None, previos=()):
     if datos is None and re.match(r"(abr|pon|sub|baj|minimi|maximi|escrib|muestra|trae|cierra|borra|apaga|manda|envia)", t):
         return [{"accion": "sin_respuesta"}]
     acciones = datos.get("acciones") if isinstance(datos, dict) else None
-    return [a for a in acciones or [] if isinstance(a, dict) and a.get("accion") != "dato" and not str(a.get("accion")).startswith("rutina_")
+    return [a for a in acciones or [] if isinstance(a, dict) and a.get("accion") != "dato" and not str(a.get("accion")).startswith(("rutina_", "aviso_", "movil_"))
             and (a.get("accion") in ACCIONES or a.get("accion") in CONFIRMABLES)][:5]
 
 
@@ -1222,4 +1261,6 @@ def ejecutar(uid, acciones):
     return "\n\n".join(dict.fromkeys(respuestas))
 
 
-import rutinas  # noqa: E402  al final: usa lo definido arriba
+import movil  # noqa: E402
+import avisos  # noqa: E402  al final: usan lo definido arriba
+import rutinas  # noqa: E402
